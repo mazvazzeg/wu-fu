@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>wu-fu-rda</AssemblyName>
+    <RootNamespace>WuFu.Rda</RootNamespace>
+    <InformationalVersion>$(Version)-rda+$(BuildStamp)</InformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\Shared\AgentSetup.ps1" LogicalName="AgentSetup.ps1" />
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <PackageReference Include="System.DirectoryServices.Protocols" Version="8.0.2" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,118 @@
+# WU-FU
+
+## What is WU-FU?
+
+WU-FU lets you manage Windows updates for a small business from one computer. You can see which PCs and servers need patches, choose what to install, and decide which machines may restart. Each computer still uses its own Windows Update service and configured update source.
+
+You can install updates on several computers at once while restarting them one at a time. After a domain controller restarts, WU-FU checks that the directory, DNS and replication are working before moving on.
+
+**0.1.0** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
+
+[First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
+
+## Why WU-FU?
+
+**WU** stands for Windows Update. Borrow the **fu** from *kung fu* and you get WU-FU, the ancient art of never rebooting both domain controllers at once.
+
+Yes, I know it’s a stupid name. That’s why I like it.
+
+## What do I need?
+
+- **To update one computer locally**, extract the ZIP on that computer and run `wu-fu.exe --no-config --review`. Use **Run as administrator** to install updates. You don't need a domain, remote access or an agent.
+- **To manage other computers**, run `wu-fu.exe` on a PC or server joined to your Active Directory domain. This is the **controller**. Each managed computer runs a small Windows service, the **Remote Deployment Agent (RDA)**. Install it from the controller using Windows Remote Management (WinRM) or run the installer on the computer itself. Both methods need administrator rights on that computer.
+
+Both programs include .NET 8. Use **64-bit Windows on an Intel or AMD processor**. Each machine needs a working Windows Update service and access to its update source, such as Microsoft or your company's WSUS server.
+
+### Which Windows versions can I use?
+
+These are the intended targets for WU-FU 0.1.0. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
+
+| Windows version (x64) | Install RDA from controller | Install RDA on target | Run WU-FU locally |
+| --- | --- | --- | --- |
+| Windows Server 2016, 2019, 2022 and 2025 | Yes, with WinRM | Yes | Yes |
+| Windows 11 and [supported Windows 10 editions](https://github.com/dotnet/core/blob/main/release-notes/8.0/supported-os.md) | Yes, after enabling PowerShell remoting, usually through Group Policy | Yes | Yes, including standalone PCs |
+| Windows Server 2012 and 2012 R2 | Unsupported | Unsupported | Unverified. See below |
+| Windows Server 2003, 2008 and their R2 editions, Windows XP, Vista, 7, 8 and 8.1 | No | No | No |
+| 32-bit Windows, Windows on ARM, Linux and macOS | No | No | No |
+
+Both RDA installation methods target domain-joined computers with Windows PowerShell 5.1. Running WU-FU locally means managing just the computer you're sitting at.
+
+**When does deployment happen?** Press **P** to deploy or upgrade the agent on marked computers. To install missing agents automatically during a scan, set `deploy_missing=yes` in `wu-fu.conf`. The default is `no`.
+
+**No WinRM?** [Install and pair the RDA manually](docs/active-directory.md#install-the-rda-without-winrm). You exchange two certificate fingerprints once. After pairing, scans, updates and restarts use the agent connection directly. To [upgrade or remove the agent](docs/active-directory.md#upgrade-or-remove-the-rda-without-winrm), run `wu-fu-rda.exe --upgrade` or `--uninstall` as administrator on the target from a portable release folder.
+
+**Why is Server 2012 different?** [PowerShell remoting is enabled by default on Server 2012 and later](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_remote_requirements?view=powershell-5.1). WU-FU's deployment script expects Windows PowerShell 5.1 and modern certificate tools. [Server 2012 shipped with PowerShell 3.0 and 2012 R2 with 4.0](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf-overview).
+
+For local use, Microsoft lists 2012 and 2012 R2 under [.NET 8's Extended Security Updates conditions](https://github.com/dotnet/core/blob/main/release-notes/8.0/supported-os.md) and lists an [additional Visual C++ prerequisite](https://learn.microsoft.com/en-us/dotnet/core/install/windows). Neither version has been validated with WU-FU. Server 2003 and 2008 are outside .NET 8's supported Windows versions, even where WinRM is available.
+
+## Try a local scan
+
+Download the **win-x64-portable.zip** asset and its matching **.sha256** file from the GitHub release. Compare the digest before extracting the archive.
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\wu-fu-*-win-x64-portable.zip
+Get-Content .\wu-fu-*-win-x64-portable.zip.sha256
+```
+
+Extract into a folder where only trusted administrators can replace the files. Keep `wu-fu.exe`, `wu-fu-rda.exe` and `SHA256SUMS.txt` together. Neither executable needs a separate .NET installation.
+
+```powershell
+.\wu-fu.exe --version
+.\wu-fu.exe --no-config --scan
+```
+
+This checks the local computer through Windows Update Agent. It uses the configured update source and exits without installing updates or restarting the computer.
+
+## Patch one test computer
+
+Start with a non-critical member of your Active Directory (AD) domain. The controller must be able to find it by its full DNS name, such as `pc01.example.test`. Use that name instead of an IP address so Windows can verify the computer's identity with Kerberos. Allow the following connections from the controller.
+
+| Connection from controller | Default | Purpose |
+| --- | --- | --- |
+| WinRM with Kerberos | TCP 5985 | Automatic setup, remote inspection, upgrades and removal. Skip for manual pairing |
+| Paired RDA | TCP 54322 | Scans, installation, progress and restart checks |
+
+1. Run `.\wu-fu.exe --no-config --review`. Press **D** to discover the joined domain with your current Windows identity. For a smaller scope or a named credential, use a [pilot OU](docs/active-directory.md#set-up-a-pilot-ou).
+2. If the computer has no WinRM, [pair it manually](docs/active-directory.md#install-the-rda-without-winrm) first. Mark it with **Space**, then press **A** to assess it. With WinRM available, use **P** if the agent needs deployment or an upgrade. Check the target before confirming.
+3. Press **S** to scan. Highlight the computer and press **Enter** to review its updates.
+4. Mark the desired packages and press **F6** to park them in **HOLD**. Press **F7** to review the queue. Nothing in HOLD starts automatically.
+
+> **Tab in F7 moves work immediately.** Moving work to JOB can start an installation as soon as a worker is free. Press **F8** first to pause dispatch while editing. Active operations can still finish.
+
+## Choose what runs
+
+| Task | Keys |
+| --- | --- |
+| Help, available actions, full menus | **F1**, **F2**, **F9** |
+| Queue a fresh scan for marked hosts or pin exact updates | **F2** → choose the scope and JOB or HOLD |
+| Add to JOB or HOLD using the current screen's scope | **F5** or **F6**. Hold **Shift** to allow reboot |
+| Mark packages in F7, move or remove the marked set | **Space** or **Insert**, then **Tab** or **Delete** |
+| Install from a completed scan | **i** to install, **Shift+I** to allow a restart if required |
+| Save marked HOLD hosts as a named plan | **F7**, then **S** |
+
+For repeatable patch runs, save host-only plans to scan for new offers each time. For a change window with an approved list, save specific update IDs and revisions. The queue and installation receipts support [recovery after interruption](docs/queues.md#recovering-an-interrupted-plan).
+
+## Operating guide
+
+- [First session and keyboard reference](docs/getting-started.md)
+- [Active Directory and agents](docs/active-directory.md)
+- [Certificate renewal](docs/active-directory.md#rotate-the-controller-certificate) starts within 90 days of expiry for the controller and each contacted RDA. Offline hosts catch up on their next connection. Use **F9 → Options → Controller options** to check progress or press **C** to rotate manually.
+- [Back up or move the controller](docs/active-directory.md#back-up-or-move-the-controller) before replacing the PC or reinstalling Windows. Make a fresh backup after rotation.
+- [Scanning and installing updates](docs/operations.md)
+- [Queues and named plans](docs/queues.md)
+- [Restarts and domain controller health](docs/restarts.md)
+- [Scheduled runs, history and email](docs/automation.md)
+- [Configuration and startup](docs/configuration.md)
+- [Security and reporting vulnerabilities](SECURITY.md)
+- [Build, tests and contributions](CONTRIBUTING.md)
+- [Roadmap](ROADMAP.md)
+
+## Scope and defaults
+
+WU-FU 0.1 supports local Windows updates and remote management in Active Directory. Workgroup enrollment, Linux and hypervisor checkpoints are outside this release. The controller starts idle by default. Scans can upgrade older paired agents unless you use `--no-upgrade`. Automatic deployment of missing agents, automatic agent removal and unattended email are off by default.
+
+Use a pilot group before broader deployment. Test your recovery procedure and the impact of reboots on dependent services. The controller and agent are unsigned. The checksums help detect file changes, but cannot authenticate the publisher.
+
+## License
+
+Copyright © 2026 WU-FU contributors. WU-FU is distributed under the [GNU General Public License, version 3 only](LICENSE), without warranty. The portable package includes separate license and notice files for its bundled .NET components.

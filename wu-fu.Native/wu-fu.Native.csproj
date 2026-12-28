@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>wu-fu</AssemblyName>
+    <RootNamespace>WuFu.Native</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\Shared\AgentSetup.ps1" LogicalName="AgentSetup.ps1" />
+    <PackageReference Include="System.DirectoryServices.Protocols" Version="8.0.2" />
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Modules\Ad\Bootstrap.ps1" LogicalName="Bootstrap.ps1" />
+  </ItemGroup>
+</Project>

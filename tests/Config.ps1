@@ -1,0 +1,77 @@
+param([Parameter(Mandatory)][string]$Controller)
+
+# Exercise the published single-file executable without modifying its live inventory.
+$ErrorActionPreference = 'Stop'
+$directory = Join-Path ([IO.Path]::GetTempPath()) ("wu-fu-test-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $directory | Out-Null
+$exe = Join-Path $directory 'wu-fu.exe'
+$config = Join-Path $directory 'wu-fu.conf'
+$alternate = Join-Path $directory 'alternate.conf'
+try {
+    Copy-Item -LiteralPath $Controller -Destination $exe
+    "[group:test]`nhosts=inventory.invalid" | Set-Content -LiteralPath $config -Encoding ascii
+    "[group:test]`nhosts=alternate.invalid" | Set-Content -LiteralPath $alternate -Encoding ascii
+    function Test-WuFuInventory([string]$Expected, [string[]]$Options) {
+        $output = & $exe --scan --no-upgrade @Options
+        $rows = @($output | Select-Object -Skip 1)
+        if ($LASTEXITCODE -ne 1 -or $rows.Count -ne 1 -or !$rows[0].Contains("  $Expected  Skipped: No trusted agent pin.")) {
+            throw "Unexpected inventory for $Options - $output"
+        }
+        Write-Host "PASS $Options -> $Expected"
+    }
+    Test-WuFuInventory 'inventory.invalid' @()
+    Test-WuFuInventory 'alternate.invalid' @('--config', $alternate)
+    Test-WuFuInventory 'single.invalid' @('--host', 'single.invalid')
+    function Test-WuFuReview([string[]]$Options) {
+        $output = (& $exe @Options) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $output -notmatch 'No scan started' -or
+            $output -notmatch 'inventory\.invalid\s+Remote\s+test' -or $output -match 'Skipped:|Scanning') {
+            throw "Expected an idle plan for $Options - $output"
+        }
+        Write-Host "PASS idle plan $Options"
+    }
+    Test-WuFuReview @()
+    Add-Content -LiteralPath $config -Value "[global]`ndefault_action=none" -Encoding ascii
+    Test-WuFuReview @()
+    Test-WuFuInventory 'inventory.invalid' @()
+    $auto = "[global]`ndefault_action=scan`n[group:test]`nhosts=inventory.invalid"
+    Set-Content -LiteralPath $config -Value $auto -Encoding ascii
+    Test-WuFuReview @('--review')
+    $output = & $exe
+    if ($LASTEXITCODE -ne 1 -or $output[-1] -notmatch 'inventory\.invalid  Skipped: No trusted agent pin') {
+        throw "Expected automatic scan - $output"
+    }
+    Write-Host 'PASS configured scan'
+    Set-Content -LiteralPath $config -Value '[global]', 'default_action=deploy' -Encoding ascii
+    $output = & $exe 2>&1
+    if ($LASTEXITCODE -ne 2 -or "$output" -notmatch 'default_action must be none, assess or scan') {
+        throw "Expected invalid default action rejection - $output"
+    }
+    Write-Host 'PASS unsafe default action rejected'
+    # No DC is contacted. A fresh, missing reference must stop before discovery.
+    $reference = 'unconfigured-' + [guid]::NewGuid().ToString('N')
+    Set-Content -LiteralPath $config -Encoding ascii -Value @(
+        '[domain:example.invalid]', "credential=$reference", 'dn="OU=Lab,DC=example,DC=invalid"'
+    )
+    $output = & $exe --review 2>&1
+    if ($LASTEXITCODE -ne 2 -or "$output" -notlike "*--set-credential $reference*" -or "$output" -like '*Scanning*') {
+        throw "Expected missing directory credential rejection - $output"
+    }
+    Write-Host 'PASS AD review fails closed before DC lookup with missing credential'
+    'invalid setting' | Set-Content -LiteralPath $config -Encoding ascii
+    Test-WuFuInventory 'single.invalid' @('--no-config', '--host', 'single.invalid')
+    # Finish with a successful process. The preceding negative test intentionally
+    # returns 1, which PowerShell CI runners would otherwise propagate.
+    $sample = Join-Path $PSScriptRoot '..\wu-fu.conf.SAMPLE'
+    if (Select-String -LiteralPath $sample -Pattern '^\s*\[(domain|host|group):' -Quiet) {
+        throw 'Public sample must not contain a live inventory.'
+    }
+    $output = (& $exe --config $sample) -join " "
+    if ($LASTEXITCODE -ne 0 -or $output -notmatch 'No scan started' -or $output -match 'Scanning') {
+        throw "Expected idle sample configuration - $output"
+    }
+    Write-Host 'PASS sample opens idle'
+} finally {
+    Remove-Item -LiteralPath $exe, $config, $alternate -ErrorAction SilentlyContinue
+    [IO.Directory]::Delete($directory)
+}

@@ -1,0 +1,197 @@
+# WU-FU 0.1.0 | Windows x64
+# Copy to wu-fu.conf beside wu-fu.exe. With these defaults, startup is idle.
+# Press D for discovery or configure an inventory at the end of this file.
+[global]
+module=ad
+# F9 > Options > Credential manager or wu-fu.exe --credentials
+# Insert creates a Windows, SMTP, SSH password or SSH private key entry.
+# For an SSH private key, enter a full local file path in the manager (max 2560 bytes).
+# U shows references. Delete warns if the name is still in use.
+# wu-fu.exe --credentials --config FILE checks one file without querying AD.
+# Put only a reference in this file. Never put passwords or key data here.
+# Controller identity and agent pins are backed up separately in a .wufubak file.
+# F9 > Options > Controller options > C Rotate all / B Backup / V Verify / T Restore.
+# F9 > Options > RDA settings. Gradual retries offline agents on next contact.
+# Strict requires all agents ready before changing the controller certificate.
+certificate_rotation=gradual
+# F9 > Options > Controller options > L. Applies on issue and renewal only.
+# New controller and RDA certificates last 1..120 months. Default 24.
+certificate_lifetime_months=24
+# Renew controller and RDA certificates this many days before expiry (1..365).
+# The renewal window must be shorter than the lifetime.
+certificate_renewal_days=90
+# Make and verify a fresh backup after either certificate changes.
+# Optional AD default, including D discovery of the joined domain.
+# credential=directory-reader
+# Reads inventory only. Other startup actions are assess and scan.
+default_action=none
+# Interactive JOB/HOLD queue and update recovery. default = %LOCALAPPDATA%\wu-fu\plan.state
+# Saves edits as you go, including priority, explicit revisions and reboot permission.
+# At startup R restores paused, F8 dispatches JOB only. Esc defers, F7 reopens.
+# An uncertain install or reboot requires interrupted-plan review first.
+# Set a path relative to this config, an absolute path, or off to disable.
+# F9 opens Hosts, Updates, Plans, History and Options. J reviews an unfinished plan.
+state_file=default
+# F9 > Options > Save settings previews changes. Y saves. Esc cancels.
+# Wait limits are 1..240 minutes per phase. Retry delay is 1..300 seconds.
+# Temporary transport/TLS failures are retried. Certificate mismatches stop.
+restart_timeout_minutes=45
+health_timeout_minutes=30
+retry_interval_seconds=10
+# The RDA retains its latest protected installation receipt for recovery
+# for up to 24 hours. An observed reboot is verified without rebooting again.
+# Set no to skip older RDAs instead of upgrading automatically.
+auto_upgrade=yes
+# default follows Windows Update settings. online requests public Windows
+# Update even with WSUS configured, subject to policy. F9 > Options > Installation settings.
+source=default
+# WUA session only (local and RDA). Use system or host:port. No passwords.
+# Example: proxy=proxy.example.test:8080
+proxy=system
+# Enter reviews the highlighted computer's scan. Esc returns to the tree.
+# Space or Insert marks computers or updates. M manages a host.
+# i installs without rebooting. Shift+I installs and uses restart_policy.
+# required = restart only when Windows Update requires it (default).
+# always = also restart after a successful install when a reboot is optional.
+# F9 > Options > Restart settings > Restart policy applies to Shift+I and Shift+F.
+restart_policy=required
+# Try once per host before the first installation in a run.
+# off = disabled. best_effort = warn and install if unavailable.
+# required = block installation unless a new restore point is verified.
+# Windows Server (including DCs) cannot create System Restore points.
+# On clients, enable System Protection first. Windows may rate-limit creation.
+restore_point=off
+# F9 > Options > Installation settings > Accept update licenses / Manual updates.
+# yes authorizes WUA to accept licenses for selected, unattended updates,
+# including scheduled plans. Never accepts licenses during a scan.
+accept_eula=no
+# MANUAL = installer may prompt, or license acceptance is still required.
+# skip = report these and install the rest. abort = stop this host's batch.
+# force = try each potentially interactive installer separately in quiet mode.
+# If silent installation is unsupported, log INTERACTIVE and continue.
+# Force mode does not grant license consent. Set accept_eula=yes separately.
+# In update review, f forces marked updates once, or the highlighted MANUAL
+# update if nothing is marked. Shift+F also applies restart_policy.
+# L approves licenses for this selection if needed. Y confirms installation.
+# These shortcuts leave global settings unchanged and never add new offers.
+interactive_updates=skip
+# Restart or verification failure, including DC health checks.
+# abort = stop the queue at the threshold. continue = ignore the threshold
+# and move on even if the previous host is still down.
+restart_failure_action=abort
+# Total failed restarts per confirmed run (positive integer).
+restart_failure_threshold=1
+# After installing ALL pending updates, install any new offers from the
+# next successful rescan. Off by default. Change via F9 > Options.
+# i stops at a required reboot. Shift+I continues after verified reboots.
+# Partial selections and queue steps from update review use exact revisions only.
+auto_rescan=no
+# Remove the paired RDA after successful remote installation jobs, even if it
+# was already installed. Keep it for failed, incomplete, reboot-pending or HOLD work.
+auto_uninstall_rda=no
+# Per host, including the initial install. Range 1..20. Intermediate
+# reboots to finish an existing selection do not count as another pass.
+max_passes=3
+# HOLD survives rescans and restarts, even with state_file=off.
+# Enter opens update review. Highlight a held revision, then R and Y to
+# release it for this host. Installing requires a separate confirmation.
+# Tree actions use all pending updates on marked, successfully scanned hosts.
+# Review actions use marked updates, or the highlighted one when unmarked.
+# Y confirms the list. Esc cancels. Both i and Shift+I install in parallel.
+# Shift+I starts one reboot at a time as hosts become ready while installs
+# continue. It verifies health and resumes only confirmed revisions after
+# intermediate reboots. This controller restarts last. Named plans stay serial.
+# After an intermediate controller reboot, sign in as the same admin within 24h.
+# B reboots pending hosts only, with no install. Y confirms, Esc cancels.
+# AD DC marks domain controllers. A checks AD, DNS and replication once.
+# H shows the timestamped assessment. Remote checks require RDA build 19+.
+# After DC reboot, once AD and DNS work, RDA requests inbound replication
+# across sites (repadmin /syncall <local DC> /A /d /e) and verifies health.
+# Set no to wait for normal replication. Assessment stays read-only.
+# H shows the result. The update log includes repadmin stdout and stderr.
+force_replication=yes
+# F9 > History > Update reports. Enter opens a saved run. E previews
+# email delivery, Y sends. F switches HTML / text for this session.
+# F9 > Options > Email settings... groups all report delivery and SMTP settings.
+# Automatic email applies only to unattended saved plans, including failures.
+# Task Scheduler example arguments for wu-fu.exe
+# --run-plan "Patch Tuesday" --restart
+# Omit --restart for install only. Run as the Windows user who saved the plan.
+# Configure SMTP and save credentials in that user's vault before enabling.
+auto_email_report=no
+# Example server mail.example.com, sender updates@example.com,
+# recipients admin@example.com,operations@example.com
+smtp_server=
+smtp_port=587
+# yes requires STARTTLS. Use no only for an anonymous internal relay.
+smtp_tls=yes
+# Optional SMTP entry in Windows Credential Manager. To set mailer, run
+# wu-fu.exe --set-smtp-credential mailer and set smtp_credential=mailer.
+# Never put an SMTP password in this file.
+smtp_credential=
+smtp_from=
+smtp_to=
+smtp_format=html
+# F1 shows workflows and shortcuts for the tree, update review or queue.
+# F2 opens available actions. F9 explains unavailable commands in the footer.
+# JOB counts unfinished hosts, including the ones waiting for a reboot.
+# F5 submits JOB work for confirmation. F6 stages HOLD work without starting it.
+# Shift+F5 / Shift+F6 allow reboot. The tree adds automatic hosts for fresh scans.
+# Update review adds exact revisions from marks or the highlighted update.
+# F2 offers both scopes. Scanned updates to HOLD stages editable lists for marked hosts.
+# F7 opens the queue editor. F8 pauses/resumes new dispatch in both worker lanes.
+# Tab transfers a waiting host or exact update immediately. JOB may start at once.
+# R toggles reboot permission before dispatch. +/- moves a host or HOLD update.
+# Delete removes a row. Deleting a whole JOB via the host row requires Y.
+# Space/Insert marks updates across hosts within JOB or HOLD. Tab moves them,
+# Delete removes them and Esc clears marks. F8 pauses dispatch while editing.
+# On HOLD host rows Space/Insert toggles a host. * inverts host marks. S saves.
+# When idle, G starts all HOLD entries, i starts marked entries. Y confirms.
+# Load named plan restores HOLD with per-host reboot permissions. Full named
+# plans run one host at a time. F9 > Plans also edits recovery with S then Y.
+# In F7, choose F2 > Remove completed work from saved plan. Press S to save.
+# Load named plan shows host and update counts, local start time and result.
+# Remove completed keeps cumulative counts. Keep all shows the latest run.
+# Defaults to yes for manual/mixed plans, no for reusable automatic plans.
+# Confirmed installations are removed as receipts arrive. Unfinished work stays saved.
+# Manual rows use the local WUA catalog and never expand to new offers.
+# Named plans live in %LOCALAPPDATA%\wu-fu\plans.dat independently of state_file.
+# Space and Insert advance to the next visible row after toggling a selection.
+# In the tree, A and S require marks. Use Space for a host or group.
+# Tree and update review accept + all, - clear and * invert on either keyboard section.
+# P deploys or upgrades marked remote agents only. Confirm with Y. No scan.
+# F9 > Options > RDA settings controls port, deployment and upgrades.
+# Without WinRM, use wu-fu.exe --init-controller, then wu-fu-rda.exe --install
+# on the target and M > E on the controller. See docs/active-directory.md.
+# Set yes below to also enroll missing agents as part of a scan.
+deploy_missing=no
+# Shared host slots across assessments, deployments, scans and installations.
+# Submit tasks even when full. WAIT hosts start as slots open. Reboots stay serial.
+# In the live queue, + and - move waiting hosts within the work or reboot queue.
+# Main keyboard and keypad both work. The controller always reboots last.
+parallel=4
+port=54322
+
+# Without a domain section (or config file), press D in review to discover
+# the PC's joined domain with the global AD credential or current user. With a domain
+# section, D refreshes the configured scope. Left/Right fold or expand OUs.
+# Space selects the entire branch, including computers in nested OUs.
+# Includes computers in this OU and its children. Omit dn for the whole domain.
+# A domain reference overrides the global AD default. Without either
+# WU-FU uses the current Windows identity. Discovered hosts inherit the
+# domain credential unless their own host definition overrides it.
+# Create the Windows entry named example.test under the controller user
+# before unattended use. Missing entries prompt during interactive startup.
+# SSH references are reserved for the Linux provider.
+# Uncomment and edit these lines to discover a specific OU at startup.
+# [domain:example.test]
+# credential=example.test
+# dn="OU=Workstations,DC=example,DC=test"
+
+# Optional static hosts and groups. Remove the domain section for static only.
+# [host:FS01]
+# address=fs01.example.test
+# credential=servers
+#
+# [group:Servers]
+# hosts=FS01,fs02.example.test

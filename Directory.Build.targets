@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="RequireSelfContained" BeforeTargets="PrepareForBuild;PrepareForPublish">
+    <Error Condition="'$(SelfContained)' != 'true' Or '$(PublishSelfContained)' != 'true'"
+           Text="wu-fu requires self-contained builds for both controller and agent." />
+  </Target>
+</Project>

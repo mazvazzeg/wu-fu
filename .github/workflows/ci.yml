@@ -1,0 +1,35 @@
+name: Windows checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build self-contained projects
+        run: dotnet build .\wu-fu.sln -c Release
+      - name: Test controller and agent
+        run: dotnet run --project .\tests\Tests.csproj -c Release
+      - name: Check enrollment policy with simulated inventory
+        shell: powershell
+        run: .\tests\Enrollment.ps1
+      - name: Check artifact retention in a temporary directory
+        run: .\tests\Retention.ps1
+      - name: Package and verify recorded release
+        run: .\scripts\build-release.ps1 -Rebuild -NoRestore -SkipTestCopy
+      - name: Verify published controller configuration
+        run: |
+          $controller = Get-ChildItem .\artifacts\stage -Filter wu-fu.exe -Recurse -File
+          .\tests\Config.ps1 -Controller $controller.FullName
