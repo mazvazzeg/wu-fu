@@ -82,13 +82,7 @@ internal static class CredentialManager
                     {
                         var kind = await ChooseKind(Draw, ct);
                         if (kind == null) continue;
-                        string? name = await Field(CredentialInfo.Label(kind.Value), "Credential name",
-                            "1-64 letters, numbers, dots, underscores or hyphens. Start with a letter or number.", "", 64, ct);
-                        if (name == null) continue;
-                        if (!Options.IsCredential(name)) throw new ArgumentException("Invalid credential name.");
-                        if (WindowsCredential.Find(name) != null)
-                            throw new InvalidOperationException("Name already exists. Select it and press Enter to edit.");
-                        if (await Edit(name, kind.Value, null, ct))
+                        if (await CreateAsync(kind.Value, ct) is { } name)
                         {
                             select = name;
                             status = $" Saved {name}.";
@@ -145,6 +139,48 @@ internal static class CredentialManager
             Console.ResetColor();
             Console.CursorVisible = cursor;
             Console.Clear();
+        }
+    }
+
+    private static async Task<string?> CreateAsync(CredentialKind kind, CancellationToken ct)
+    {
+        string? name = await Field(CredentialInfo.Label(kind), "Credential name",
+            "1-64 letters, numbers, dots, underscores or hyphens. Start with a letter or number.", "", 64, ct);
+        if (name == null) return null;
+        if (!Options.IsCredential(name)) throw new ArgumentException("Invalid credential name.");
+        if (WindowsCredential.Find(name) != null)
+            throw new InvalidOperationException("Name already exists. Use Credential manager to edit it.");
+        return await Edit(name, kind, null, ct) ? name : null;
+    }
+
+    internal static CredentialInfo[] Choices(IEnumerable<CredentialInfo> entries, CredentialKind kind) =>
+        entries.Where(c => c.Kind == kind).ToArray();
+
+    // null cancels, an empty name explicitly clears the reference.
+    internal static async Task<string?> PickAsync(CredentialKind kind, string? current, string title,
+        Action background, CancellationToken ct, Func<MenuOrigin>? parent = null)
+    {
+        while (true)
+        {
+            background();
+            var entries = Choices(WindowsCredential.List(), kind);
+            var items = entries.Select(c => new MenuItem(c.Name + "   " + c.User, 0, Shortcut: "")).ToList();
+            items.Add(new("Add " + CredentialInfo.Label(kind) + "...", ConsoleKey.Insert));
+            items.Add(new(kind == CredentialKind.Smtp ? "Clear credential (anonymous)" : "Clear explicit credential", 0, Shortcut: ""));
+            int index = Array.FindIndex(entries, c => c.Name.Equals(current, StringComparison.OrdinalIgnoreCase));
+            var pick = await ActionMenu.PickRowAsync(title, items, background, ct, Math.Max(0, index), parent: parent, insert: true);
+            if (pick == null) return null;
+            var (row, key) = pick.Value;
+            if (key == ConsoleKey.Enter && row != entries.Length)
+                return row < entries.Length ? entries[row].Name : "";
+            try
+            {
+                current = await CreateAsync(kind, ct) ?? entries.ElementAtOrDefault(row)?.Name;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await Read(() => Prompt.Box("CREDENTIAL NOT SAVED", Dashboard.Clean(ex.Message), "Any key to return", true), ct);
+            }
         }
     }
 

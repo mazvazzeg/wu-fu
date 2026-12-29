@@ -80,7 +80,7 @@ internal sealed class SelectionStore(string path)
     }
 
     internal async Task<string?> ShowAsync(SelectionCommand command, ReviewSelection review, Action background,
-        CancellationToken ct)
+        CancellationToken ct, Func<MenuOrigin>? parent = null)
     {
         if (command == SelectionCommand.Save)
         {
@@ -100,7 +100,7 @@ internal sealed class SelectionStore(string path)
             return $"Saved {review.Count} marked computers as \"{name}\".";
         }
 
-        return await LoadAsync(review, background, ct);
+        return await LoadAsync(review, background, ct, parent);
     }
 
     private async Task<string?> RenameAsync(HostSelection selection, CancellationToken ct)
@@ -117,7 +117,7 @@ internal sealed class SelectionStore(string path)
         }
     }
 
-    private async Task<string?> LoadAsync(ReviewSelection review, Action background, CancellationToken ct)
+    private async Task<string?> LoadAsync(ReviewSelection review, Action background, CancellationToken ct, Func<MenuOrigin>? parent)
     {
         int index = 0;
         var saved = Read();
@@ -126,8 +126,14 @@ internal sealed class SelectionStore(string path)
             var items = saved.Select(s => new MenuItem(s.Name, 0,
                 Shortcut: s.Hosts.Length == 1 ? "1 host" : $"{s.Hosts.Length} hosts")).ToArray();
             if (await ActionMenu.PickRowAsync("LOAD SELECTION   Replace marks", items, background, ct,
-                index, editable: true) is not { } choice) return null;
+                index, editable: true, parent: parent, insert: review.Count > 0) is not { } choice) return null;
             index = choice.Index;
+            if (choice.Key == ConsoleKey.Insert)
+            {
+                if (await ShowAsync(SelectionCommand.Save, review, background, ct) is { } result) return result;
+                background();
+                continue;
+            }
             var selection = saved[index];
             if (choice.Key == ConsoleKey.Enter)
             {

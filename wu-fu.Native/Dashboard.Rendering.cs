@@ -15,6 +15,7 @@ internal static partial class Dashboard
     private static string Membership(Target host)
     {
         var labels = host.Groups.AsEnumerable();
+        if (host.Custom) labels = labels.Prepend(host.AgentOnly ? "Custom hosts (agent only)" : "Custom hosts");
         if (host.GroupPath != null) labels = labels.Append(string.Join(" / ", host.GroupPath));
         return Clean(string.Join(", ", labels.DefaultIfEmpty("Command line")));
     }
@@ -28,7 +29,9 @@ internal static partial class Dashboard
         string scan = row?.Result?.Info is { Scan: { } trace } info
             ? $" | {trace.Summary} | {info.SourceLine}" +
               (trace.PriorKbs.Length == 0 ? "" : $" | Prior cache: {trace.PriorKbs}") : "";
-        return $"{host.VersionDetails(row?.Version)} | {role} | {state}" + scan;
+        string custom = host.Custom ? $" | {host.Address} | {(host.AgentOnly ? "Agent only" : "Kerberos")}" +
+            $" | Credential reference {host.Credential ?? "(none)"}" : "";
+        return $"{host.VersionDetails(row?.Version)} | {role} | {state}" + custom + scan;
     }
 
     private static string[] DetailLines(Target host, Row? row, int width) =>
@@ -93,8 +96,8 @@ internal static partial class Dashboard
         {
             Readiness.Scan => ("Ready to scan", ConsoleColor.Green),
             Readiness.Deploy => ("Ready to deploy", ConsoleColor.Cyan),
-            Readiness.Pair => ("Pair required", ConsoleColor.Yellow),
-            Readiness.Upgrade => ("Upgrade required", ConsoleColor.Yellow),
+            Readiness.Pair => (row.Host.AgentOnly ? "Enroll first (F4, E)" : "Pair required", ConsoleColor.Yellow),
+            Readiness.Upgrade => (row.Host.AgentOnly ? "Upgrade locally" : "Upgrade required", ConsoleColor.Yellow),
             _ => (row.State, ConsoleColor.Gray)
         };
     }
@@ -132,13 +135,14 @@ internal static partial class Dashboard
         }
         bool running = action != TreeAction.Idle;
         Line(Header(action, installation, queue) + DateTime.Now.ToString("HH:mm:ss"), ConsoleColor.Cyan, true);
+        options.DrawChangeMarker();
         Line(queue.Summary(w), queue.Color);
         var sequence = installation?.Sequence;
         var total = review.Summary();
         int finished = rows.Count(r => r.Done);
         string progress = running ? $"Done {finished}/{rows.Length}" :
-            review.HasResults ? $"Done {total.Done}/{review.Total}" : "Hosts";
-        string scope = $"{review.Count} marked of {review.Total}";
+            review.HasResults ? $"Done {total.Done}/{review.Showing}" : "Hosts";
+        string scope = $"{review.Count} marked of {review.Showing}";
         if (sequence != null)
         {
             progress = $"Serial plan {finished}/{rows.Length}";
@@ -160,14 +164,14 @@ internal static partial class Dashboard
             settings = $"Parallel {options.Parallel}  {options.Module.Settings(options)}  Start {options.DefaultAction}";
         if (sequence != null)
             settings = rows.FirstOrDefault(r => !r.Done) is { } active ? $"{active.Host.Label}  {active.State}" : "Finishing plan";
-        Line(proxy + settings, ConsoleColor.White);
+        if (review.Filter == HostFilter.All) Line(proxy + settings, ConsoleColor.White);
+        else Line(Clean(review.FilterSummary(w)), ConsoleColor.Yellow);
         var batch = running ? rows.Select(r => r.Host.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         Line(columns.Header("     GROUP / HOST"), ConsoleColor.Cyan);
         Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
-        var focus = review.Entries[selected];
-        var focusedHost = focus.Members[0];
-        var focusedRow = review.Status(focusedHost);
-        int extra = detail && !focus.IsGroup ? Math.Clamp(h / 4, 1, 7) : 0;
+        var focus = review.Entries.ElementAtOrDefault(selected);
+        if (focus == null) Line(" No matching hosts. Press / to change the filter or Esc to clear it.", ConsoleColor.Yellow);
+        int extra = detail && focus is { IsGroup: false } ? Math.Clamp(h / 4, 1, 7) : 0;
         int capacity = Math.Max(1, h - 11 - extra);
         int first = tree.Show(selected, review.Entries.Count, capacity);
         for (int i = first; i < Math.Min(review.Entries.Count, first + capacity); i++)
@@ -222,6 +226,8 @@ internal static partial class Dashboard
         while (y < h - 4 - extra) Line("");
         if (extra != 0)
         {
+            var focusedHost = focus!.Members[0];
+            var focusedRow = review.Status(focusedHost);
             var lines = DetailLines(focusedHost, focusedRow, Math.Max(1, w - 2));
             int start = Math.Min(scroll, Math.Max(0, lines.Length - extra));
             for (int i = start; i < start + extra; i++)
@@ -229,18 +235,17 @@ internal static partial class Dashboard
                     focusedRow?.Failed == true ? ConsoleColor.Red : ConsoleColor.White);
         }
         Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
-        var context = focus.IsGroup ? $"Group   {Clean(focus.Label)}" :
-            $"Host   {focusedHost.Label}{(focusedHost.IsDc ? "   AD DC" : "")}";
-        var hint = queue.Saved ? "F7 Restore saved queue" :
-            queue.Paused ? "F8 resumes JOB. HOLD stays parked." :
-            queue.Jobs == 0 && queue.Held > 0 ? "F7 then G to start all HOLD entries" :
-            review.Count == 0 ? "Space marks a host or group" : "A Assess   S Scan   F5 Fresh scan + install";
-        Line(" " + (notice ?? (detail ? "Host details   Tree actions still use marked hosts.   Esc Close" : context + "   |   " + hint)),
+        var context = focus == null ? "No matches" : focus.IsGroup ? $"Group   {Clean(focus.Label)}" :
+            $"Host   {focus.Members[0].Label}{(focus.Members[0].IsDc ? "   AD DC" : "")}";
+        string hint = review.Filter != HostFilter.All ? "Only matching marks are used. Esc clears filter." :
+            queue.Saved ? "Restore saved queue before starting work." :
+            queue.Paused ? "Dispatch paused. Active jobs can finish." :
+            review.Count == 0 ? "Mark hosts or groups to begin." : "Tree jobs start with a fresh scan.";
+        var message = context.Length + hint.Length + 6 <= w ? context + "   |   " + hint : hint;
+        Line(" " + (notice ?? (detail ? "Host details   Tree actions use matching marked hosts." : message)),
             notice != null ? ConsoleColor.Yellow : ConsoleColor.Cyan);
-        Line(detail ? " Cursors Scroll   Home/End First/last line    Esc Close details   F1 Help" :
-            SelectionKeys.Hint(w, "Open", queue), ConsoleColor.White);
-        Line(confirming ? " Confirm deployment" : busy ? " Esc Cancel" :
-            w < 124 ? " F2 Actions  F9 Menu  A Assess  P Deploy  S Scan  i Install  F5 JOB  F6 HOLD" :
-            $" F2 Actions   F9 Menu   A Assess   P Deploy   S Scan   i Install   F5 JOB   F6 HOLD   Shift+I/F5/F6 {(options.AlwaysRestart ? "always reboot" : "reboot if needed")}   Q Quit", ConsoleColor.White, true);
+        Line(detail ? " Arrows Scroll   Home/End First/last line    Esc Close details" :
+            SelectionKeys.Hint(w, "Open", tree: true), ConsoleColor.White);
+        if (confirming || busy) Line(confirming ? " Confirm deployment" : " Esc Cancel   F10 Quit", ConsoleColor.White, true);
     }
 }

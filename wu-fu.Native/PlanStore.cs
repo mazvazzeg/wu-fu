@@ -6,7 +6,7 @@ internal enum PlanPhase { Ready, Installing, Queued, Restarting, Finished, Await
 internal sealed record SavedHost(string Name, string Address, bool Local, string? Pin, MachineRole? Role,
     UpdateRoute Route, Patch[] Patches, PlanPhase Phase, Guid? Operation = null, ScanResult? Pass = null,
     BootMarker? Before = null, UpdateCycle? Cycle = null, PatchId[]? Completed = null, bool RestoreHandled = false,
-    PatchId[]? Interactive = null, bool? Restart = null, DateTimeOffset? QueuedAt = null)
+    PatchId[]? Interactive = null, bool? Restart = null, DateTimeOffset? QueuedAt = null, bool AgentOnly = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Removable => Phase is PlanPhase.Ready or PlanPhase.Queued or PlanPhase.AwaitScan;
@@ -30,7 +30,7 @@ internal sealed record SavedPlan(Guid Generation, DateTimeOffset Created, string
             return new SavedHost(host.Name, host.Address, host.Local, host.Local ? null : Identity.Known(host.Name),
                 host.ReportedRole ?? host.DirectoryRole, choice.Route, choice.Patches,
                 choice.NeedsScan ? PlanPhase.AwaitScan : PlanPhase.Ready, Cycle: choice.Cycle, Completed: choice.Completed,
-                Interactive: choice.Interactive, Restart: choice.Restart);
+                Interactive: choice.Interactive, Restart: choice.Restart, AgentOnly: host.AgentOnly);
         }).ToArray();
         return new(Guid.NewGuid(), DateTimeOffset.UtcNow, Environment.MachineName, port,
             hosts.Any(h => !h.Local) ? Identity.ControllerPin : null, plan.Restart, plan.PendingOnly, hosts, plan.Sequence,
@@ -54,11 +54,12 @@ internal sealed record SavedPlan(Guid Generation, DateTimeOffset Created, string
             var target = options.Targets.FirstOrDefault(t => t.Name.Equals(saved.Name, StringComparison.OrdinalIgnoreCase));
             if (target == null && Sequence == null && !options.RestrictedHosts && !options.Targets.Any(t =>
                 t.Address.Equals(saved.Address, StringComparison.OrdinalIgnoreCase)))
-                target = new(saved.Name, saved.Address, saved.Local, ["Recovered plan"]);
+                target = new(saved.Name, saved.Address, saved.Local, ["Recovered plan"]) { AgentOnly = saved.AgentOnly };
             if (target == null || target.SkipReason != null || target.Local != saved.Local ||
                 !target.Address.Equals(saved.Address, StringComparison.OrdinalIgnoreCase) ||
                 (saved.Local ? saved.Name != Environment.MachineName :
                     !AdModule.IsName(saved.Name) || !AdModule.IsName(saved.Address) ||
+                    saved.AgentOnly && !target.AgentOnly || !target.AgentOnly && System.Net.IPAddress.TryParse(saved.Address, out _) ||
                     !fresh && saved.Pin == null || Identity.Known(saved.Name) != saved.Pin))
                 throw new InvalidDataException($"Cannot verify saved target or agent pin for {saved.Name}.");
             if (saved.Restart == true && !Restart || saved.Restart == false &&

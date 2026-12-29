@@ -273,7 +273,7 @@ internal sealed partial class PlanQueue
             excluded.SymmetricExceptWith(order);
             return true;
         }
-        if (key is not (ConsoleKey.Spacebar or ConsoleKey.Insert)) return false;
+        if (key != ConsoleKey.Spacebar) return false;
         if (package >= 0) { notice = "Mark hosts on the host row. Del removes an update."; return true; }
         if (!excluded.Add(order[index])) excluded.Remove(order[index]);
         index = Math.Min(index + 1, order.Count - 1);

@@ -5,6 +5,7 @@
 - [Set up a pilot OU](#set-up-a-pilot-ou)
 - [Workstation GPO settings](#workstation-gpo-settings)
 - [AD credentials and inventory](#ad-credentials-and-inventory)
+- [Custom hosts and agent-only management](#custom-hosts-and-agent-only-management)
 - [Assessment and deployment](#assessment-and-deployment)
 - [Install the RDA without WinRM](#install-the-rda-without-winrm)
 - [Upgrade or remove the RDA without WinRM](#upgrade-or-remove-the-rda-without-winrm)
@@ -217,12 +218,55 @@ credential=servers
 hosts=FS01,fs02.example.test
 ```
 
-With static groups, list each desired static host in a group. Without groups,
-all static host definitions are included. Keep tokens stable across runs
-because they identify saved certificate pins. Prefer one token per endpoint.
+Every explicit host definition appears under **Custom hosts**, even if it
+also belongs to a static group or OU. Duplicate views share marks and results.
+Review all definitions before running an unfiltered command. Earlier releases
+could omit hosts outside static groups.
 
 The AD module uses domain DNS names and Kerberos over WinRM for remote setup. Select it with
 `module=ad` in the global section.
+
+## Custom hosts and agent-only management
+
+For a workgroup PC or a server outside your trusted domain, use the built-in
+module with a manually installed RDA. No domain membership, Kerberos, WinRM
+or Windows password is required for agent-only operations.
+
+1. In the full host tree, choose **F2 → Add host** or press **Insert**. Enter a
+   stable name and an IPv4 address or DNS name. IPv4 selects **Agent only**.
+   For DNS names choose **Agent only** or **Domain**.
+2. For **Domain** hosts, use **F2 → Assign credential** (**C**) to
+   select or clear a Windows credential. **Insert** or **F2** creates one
+   in Windows Credential Manager. Press **Enter** on the highlighted name to
+   assign it or **Esc** to leave the host unchanged. For **Agent only** hosts,
+   **C** displays a reminder that the RDA uses certificates. Any existing
+   credential reference remains unchanged and is ignored.
+3. Use **Shift+F9** and confirm with **Y**. To remove
+   a host, highlight it, press **Delete**, confirm and save. This also removes
+   the token from static groups. The agent, saved pairing, credential and any
+   AD computer object remain intact.
+
+The equivalent configuration for an agent-only computer is
+
+```ini
+[host:SHOP01]
+address=192.0.2.42
+management=agent
+```
+
+In a file, IPv4 implies `management=agent`. DNS names default to
+`management=kerberos`. Add `management=agent` explicitly for standalone DNS
+hosts. Use `--host SHOP01` or `--host 192.0.2.42` to select this entry. With only agent-only tokens
+selected, the controller skips configured directory lookups.
+
+**Already paired?** Use the exact name from **Controller options**. The saved
+fingerprint belongs to that name and survives address changes. If assessment
+shows **Enroll first**, compare the name and fingerprint with the target,
+then use **F4 → E** to [enroll](#install-the-rda-without-winrm). WU-FU never
+falls back to WinRM for this mode. **A** checks the agent, **S** scans and
+the usual install and restart commands use the same pinned connection.
+Deployment, automatic upgrade, repair and automatic removal are excluded.
+Use **F4 → V** for agent status and [upgrade or uninstall locally](#upgrade-or-remove-the-rda-without-winrm).
 
 ## Assessment and deployment
 
@@ -232,7 +276,7 @@ In the tree, mark computers or OUs and press **A** to assess them.
 The OU tree stays open and shows progress beside each computer. Group rows
 summarize the number assessed and the numbers ready for deployment or
 scanning, including folded descendants. During a check you can navigate,
-fold OUs, use **H** for details and change marks for the next action. The
+fold OUs, use **F3** for details and change marks for the next action. The
 current assessment keeps its original set of computers.
 
 After assessment, **1** marks hosts ready for deployment or upgrade and **2** marks
@@ -247,7 +291,7 @@ individual computers or a whole OU without assessing first. With no marks,
 **P** does nothing. Local and ineligible targets are excluded. Review the
 count and confirm with **Y**, or cancel with **Esc**. The confirmed list is
 fixed while work runs under the configured parallel limit. The tree shows
-progress and the resulting readiness. Select a host and press **H** for details.
+progress and the resulting readiness. Select a host and press **F3** for details.
 
 Deployment installs missing agents, pairs verified same-owner agents and
 upgrades older compatible agents unless `--no-upgrade` was specified.
@@ -257,7 +301,7 @@ broken secure channels. **S** remains a separate scan action.
 
 ## Install the RDA without WinRM
 
-Use this route for a domain computer where you can run a program as a local
+Use this route for a standalone or domain computer where you can run a program as a local
 administrator but PowerShell remoting is unavailable. You need Windows
 PowerShell 5.1 locally on the target and a network route from the controller
 to the RDA. Use a matching release on both computers. Copy fingerprints
@@ -284,17 +328,23 @@ and `192.0.2.10` with the **controller's source IPv4 address as seen by the targ
 .\wu-fu-rda.exe --install --controller-pin "CONTROLLER_SHA256" --controller-ip 192.0.2.10
 ```
 
+On a trusted workgroup network using the **Private** firewall profile,
+append `--firewall-profile private` when installing. The default is **Domain**.
+Each rule allows only the configured controller IPv4 address, RDA program and
+TCP port on the chosen profile. An existing Domain-only rule will not match a
+Private network. Check its profile on the target before testing the connection.
+
 For a custom initial RDA lifetime, append `--certificate-lifetime-months 36`
 to the install command. The default is 24 months. Subsequent renewals use
 the controller's current setting.
 
 The installer checks the package, creates a certificate, installs and starts
-the `wu-fu-rda` service and adds a Domain-profile firewall rule for that
+the `wu-fu-rda` service and adds a firewall rule on the selected profile for that
 controller address on TCP 54322. It prints the **RDA** fingerprint. Use
 `.\wu-fu-rda.exe --show-pin` on the target to see it again. Installation
 leaves any existing agent and its owner untouched.
 
-**3. Back on the controller**, select the target in the tree, press **M**,
+**3. Back on the controller**, select the target in the tree, press **F4**,
 then **E** and enter the RDA fingerprint. Alternatively, run the following
 command with the target's full DNS name or the exact host token you normally
 use in your inventory.
@@ -310,13 +360,12 @@ computer and press **A** to assess it, then **S** to scan.
 
 For a custom port, use the same `--port N` on both installation and
 enrollment commands and set `port=N` in `wu-fu.conf` for later sessions.
-If the connection fails, check the target DNS name, Domain firewall profile,
+If the connection fails, check the target address, active firewall profile,
 controller address, port and both fingerprints. You can repeat step 3.
 
-Scans, installs and restarts use the paired agent directly. Remote inspection,
-upgrades, repairs, resets and removal from the controller still require WinRM.
-Leave automatic removal off for these hosts. Manual installation doesn't add
-workgroup discovery.
+Scans, installs and restarts use the paired agent directly. Use
+`management=agent` to keep all operations on the agent channel.
+Workgroup discovery is unavailable. Add each standalone host manually.
 
 ## Upgrade or remove the RDA without WinRM
 
@@ -360,7 +409,7 @@ and installed Windows updates stay in place. Keep the command printed after
 successful removal. The controller still remembers the old fingerprint.
 
 On the **controller**, use the original Windows profile. Highlight the host,
-press **M**, then **Delete** and compare the fingerprint with the one printed
+press **F4**, then **Delete** and compare the fingerprint with the one printed
 by the uninstaller. You can also use the [pairing list](#manage-controller-pairings)
 or supply the original host token or DNS name and the old fingerprint on the command line.
 
@@ -548,13 +597,13 @@ and make a new backup after rotation.
 
 ## Host administration
 
-Press **M** on a remote computer in review to manage it.
+Press **F4** on a remote computer in review to manage it.
 
 | Key | Action |
 | --- | --- |
 | **A** | Assess deployment readiness for this host. |
 | **K** | Save or replace the configured Windows credential. Confirm with **Y**, enter `DOMAIN\user` or `user@domain` and type the masked password. Esc cancels. |
-| **H** | Inspect the service over WinRM. Compare the reported owner with the local controller fingerprint. |
+| **V** | Inspect the service over WinRM or query the paired agent in agent-only mode. Compare the reported owner with the local controller fingerprint. |
 | **E** | Enroll a manually installed agent using its SHA-256 fingerprint over mutual TLS. |
 | **Delete** | Forget the saved agent pairing on this controller. Check the displayed host and full SHA-256 fingerprint before pressing **Y**. |
 | **P** | Deploy or upgrade the agent without scanning. Confirm with **Y**. The service and controller retain their own private keys. |
@@ -585,7 +634,7 @@ HOLD for that host. A removal failure appears as a warning in the log
 and report. Installed updates keep their recorded outcomes. Deploy the RDA
 again before the next scan or enable `deploy_missing=yes` for scans.
 
-For a new host, use **K** if needed, **H** to confirm the service is absent,
+For a new host, use **K** if needed, **V** to confirm the service is absent,
 then **P**. Check for the mutual TLS success message and verified fingerprint.
 The host menu never starts an update scan. Return to review, select the desired
 hosts with **Space** and press **S** to scan. Ownership reset remains a separate

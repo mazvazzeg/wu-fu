@@ -48,7 +48,7 @@ internal sealed class InstallPlan
     {
         if (Saved != null || PendingOnly) return this;
         Restore = options.Restore;
-        AutoUninstallRda = options.AutoUninstallRda && choices.Any(c => !c.Row.Host.Local);
+        AutoUninstallRda = options.AutoUninstallRda && choices.Any(c => !c.Row.Host.Local && !c.Row.Host.AgentOnly);
         AlwaysRestart = Restart && options.AlwaysRestart;
         // Force applies only to these revisions, even if the user marked every offer.
         if (forceOnce) return this;
@@ -347,7 +347,7 @@ internal sealed class InstallPlan
         if (!PendingOnly && choices.FirstOrDefault()?.Route is { } policy)
             Line($" Accept EULAs {(policy.AcceptEula ? "YES" : "no")}   Manual updates: {policy.InteractiveAction}", ConsoleColor.Yellow);
         if (AutoUninstallRda)
-            Line(" Uninstall paired RDA after successful jobs.", ConsoleColor.Yellow);
+            Line(" Uninstall paired RDA after successful jobs on Kerberos-managed hosts.", ConsoleColor.Yellow);
         if (Restore != RestorePolicy.Off)
             Line(Restore == RestorePolicy.Required ? " Require new restore point. Servers blocked." :
                 " Try restore point. Continue if unavailable.", ConsoleColor.Yellow);

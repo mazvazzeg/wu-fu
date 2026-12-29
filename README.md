@@ -6,7 +6,7 @@ WU-FU lets you manage Windows updates for a small business from one computer. Yo
 
 You can install updates on several computers at once while restarting them one at a time. After a domain controller restarts, WU-FU checks that the directory, DNS and replication are working before moving on.
 
-**0.1.2** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
+**0.1.5** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
 
 [First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
 
@@ -19,13 +19,13 @@ Yes, I know it’s a stupid name. That’s why I like it.
 ## What do I need?
 
 - **To update one computer locally**, extract the ZIP on that computer and run `wu-fu.exe --no-config --review`. Use **Run as administrator** to install updates. You don't need a domain, remote access or an agent.
-- **To manage other computers**, run `wu-fu.exe` on a PC or server joined to your Active Directory domain. This is the **controller**. Each managed computer runs a small Windows service, the **Remote Deployment Agent (RDA)**. Install it from the controller using Windows Remote Management (WinRM) or run the installer on the computer itself. Both methods need administrator rights on that computer.
+- **To manage other computers**, run `wu-fu.exe` on the computer you want to use as the **controller**. Each target runs a Windows service, the **Remote Deployment Agent (RDA)**. Domain admins can deploy it over Windows Remote Management (WinRM). For standalone computers, [add a custom host and pair the RDA manually](docs/active-directory.md#custom-hosts-and-agent-only-management). Both installation methods need administrator rights on the target.
 
 Both programs include .NET 8. Use **64-bit Windows on an Intel or AMD processor**. Each machine needs a working Windows Update service and access to its update source, such as Microsoft or your company's WSUS server.
 
 ### Which Windows versions can I use?
 
-These are the intended targets for WU-FU 0.1.2. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
+These are the intended targets for WU-FU 0.1.5. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
 
 | Windows version (x64) | Install RDA from controller | Install RDA on target | Run WU-FU locally |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ These are the intended targets for WU-FU 0.1.2. The release tests used simulated
 | Windows Server 2003, 2008 and their R2 editions, Windows XP, Vista, 7, 8 and 8.1 | No | No | No |
 | 32-bit Windows, Windows on ARM, Linux and macOS | No | No | No |
 
-Both RDA installation methods target domain-joined computers with Windows PowerShell 5.1. Running WU-FU locally means managing just the computer you're sitting at.
+Both installation methods require Windows PowerShell 5.1. Automatic deployment requires a domain. A manually paired agent can run on a standalone PC or server. Running WU-FU locally means managing just the computer you're sitting at.
 
 **When does deployment happen?** Press **P** to deploy or upgrade the agent on marked computers. To install missing agents automatically during a scan, set `deploy_missing=yes` in `wu-fu.conf`. The default is `no`.
 
@@ -65,7 +65,7 @@ This checks the local computer through Windows Update Agent. It uses the configu
 
 ## Patch one test computer
 
-Start with a non-critical member of your Active Directory (AD) domain. The controller must be able to find it by its full DNS name, such as `pc01.example.test`. Use that name instead of an IP address so Windows can verify the computer's identity with Kerberos. Allow the following connections from the controller.
+For a standalone computer, press **Insert** in the host tree, enter a stable name and IPv4 address, then follow the [agent-only setup](docs/active-directory.md#custom-hosts-and-agent-only-management). For automatic deployment, start with a non-critical member of your Active Directory (AD) domain. Use its full DNS name, such as `pc01.example.test`, for Kerberos. Allow the following connections from the controller.
 
 | Connection from controller | Default | Purpose |
 | --- | --- | --- |
@@ -83,11 +83,13 @@ Start with a non-critical member of your Active Directory (AD) domain. The contr
 
 | Task | Keys |
 | --- | --- |
-| Help, available actions, full menus | **F1**, **F2**, **F9** |
+| Help, available actions, full menus, quit | **F1**, **F2**, **F9**, **F10** |
+| Filter by status, name or IP, show details, manage host | **/**, **F3** or **I**, **F4** |
+| Reboot marked hosts with a pending restart | **B** |
 | Queue a fresh scan for marked hosts or pin exact updates | **F2** → choose the scope and JOB or HOLD |
 | Add to JOB or HOLD using the current screen's scope | **F5** or **F6**. Hold **Shift** to allow reboot |
-| Mark packages in F7, move or remove the marked set | **Space** or **Insert**, then **Tab** or **Delete** |
-| Install from a completed scan | **i** to install, **Shift+I** to allow a restart if required |
+| Mark packages in F7, move or remove the marked set | **Space**, then **Tab** or **Delete** |
+| Install from a completed scan | **F2 → Scanned updates to JOB** in the tree or **F5** in update review |
 | Save marked HOLD hosts as a named plan | **F7**, then **S** |
 
 For repeatable patch runs, save host-only plans to scan for new offers each time. For a change window with an approved list, save specific update IDs and revisions. The queue and installation receipts support [recovery after interruption](docs/queues.md#recovering-an-interrupted-plan).
@@ -109,7 +111,7 @@ For repeatable patch runs, save host-only plans to scan for new offers each time
 
 ## Scope and defaults
 
-WU-FU 0.1 supports local Windows updates and remote management in Active Directory. Workgroup enrollment, Linux and hypervisor checkpoints are outside this release. The controller starts idle by default. Scans can upgrade older paired agents unless you use `--no-upgrade`. Automatic deployment of missing agents, automatic agent removal and unattended email are off by default.
+WU-FU 0.1 supports local Windows updates, Active Directory and manually paired standalone hosts. The controller starts idle by default. Scans can upgrade older domain agents unless you use `--no-upgrade`. Agent-only hosts always require local upgrades. Automatic deployment of missing agents, automatic agent removal and unattended email are off by default.
 
 Use a pilot group before broader deployment. Test your recovery procedure and the impact of reboots on dependent services. The controller and agent are unsigned. The checksums help detect file changes, but cannot authenticate the publisher.
 

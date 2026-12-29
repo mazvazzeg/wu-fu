@@ -2,14 +2,13 @@ namespace WuFu.Native;
 
 internal static class SelectionKeys
 {
-    internal static string QueueHint(QueueStatus queue) => queue.Saved ? "F7 Restore" : $"F7 Queue  {queue.DispatchKey}";
-    internal static string Hint(int width, string enter, QueueStatus queue = default)
+    internal static string Hint(int width, string enter, bool tree = false)
     {
-        string keys = "F1 Help  " + QueueHint(queue);
-        string full = $" Arrows Home/End  Space/Ins Mark  Enter {enter}  + All  - Clear  * Invert  {keys}";
+        string tail = tree ? "/ Filter" : "Esc Back";
+        string full = $" Arrows Move   Home/End   PgUp/PgDn   Space Mark   Enter {enter}   + All   - Clear   * Invert   {tail}";
         if (full.Length <= width) return full;
-        string compact = $" Space/Ins Mark Enter {enter} +All -Clear *Invert  {keys}";
-        return compact.Length <= width ? compact : $" {keys}  Space Mark  Enter {enter}";
+        string compact = $" Arrows Home/End PgUp/Dn Space Mark Enter {enter} +All -Clear *Invert  {tail}";
+        return compact.Length <= width ? compact : $" Space Mark  Enter {enter}  {tail}";
     }
 
     // Use the typed symbol so shifted keys and different keyboard layouts

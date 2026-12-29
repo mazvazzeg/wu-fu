@@ -225,9 +225,10 @@ try
         address=unused.example.test
         """);
     var mapped = Parse(["--config", inventory]);
-    Check(mapped.Targets.Count == 4 && mapped.Targets[0].Label == "DC01 (dc01.example.test)" &&
+    Check(mapped.Targets.Count == 5 && mapped.Targets[4] is { Name: "unused", Custom: true } &&
+          mapped.Targets[0].Label == "DC01 (dc01.example.test)" &&
           mapped.Targets[0].Groups.Length == 2 && mapped.Targets[1].Address == "dc02.example.test",
-          "host tokens, forward references and group overlap");
+          "host tokens, forward references and group overlap include ungrouped custom hosts");
     Check(mapped.Targets.Take(2).All(t => t.CredentialTarget == "wu-fu/dc-admin") &&
           mapped.Targets[2].CredentialTarget == null, "named credentials only on configured hosts");
     var vm = new ReviewSelection(mapped.Targets);
@@ -503,12 +504,18 @@ var calls = 0;
 var id = new PatchId(Guid.NewGuid(), 7);
 var route = new UpdateRoute(true, "test.invalid:3128");
 int scheduled = 0;
+await CustomHostTests.Run(Check);
 var manualPin = new string('a', 64);
 var manualArgs = new[] { "--install", "--controller-pin", manualPin, "--controller-ip", "192.0.2.10" };
 Check(LocalInstall.Parse([.. manualArgs, "--certificate-lifetime-months", "60"]).LifetimeMonths == 60 &&
     RejectInstall([.. manualArgs, "--certificate-lifetime-months", "121"]), "manual RDA install validates certificate lifetime");
 Check(LocalInstall.Parse(manualArgs) == new LocalInstall(manualPin.ToUpperInvariant(), "192.0.2.10", 54322)
     && LocalInstall.Parse([.. manualArgs, "--port", "4545"]).Port == 4545, "manual RDA install requires a pin and controller address");
+Check(LocalInstall.Parse([.. manualArgs, "--firewall-profile", "private"]).PrivateFirewall &&
+    !LocalInstall.Parse([.. manualArgs, "--firewall-profile", "domain"]).PrivateFirewall &&
+    RejectInstall([.. manualArgs, "--firewall-profile", "public"]) &&
+    RejectInstall([.. manualArgs, "--firewall-profile", "private", "--firewall-profile", "domain"]),
+    "manual firewall scope is Domain by default or explicitly Private only");
 bool RejectInstall(params string[] input)
 {
     try { LocalInstall.Parse(input); return false; }
@@ -661,7 +668,12 @@ try
     }
     finally { directory.Delete(true); }
     var view = new UpdateReview(row);
-    var single = view.Input(ConsoleKey.I, true)!;
+    Check(view.Input(ConsoleKey.I, true) == null && view.ShowingInfo &&
+        view.Input(ConsoleKey.F3, true) == null && !view.ShowingInfo &&
+        view.Input(ConsoleKey.I, true, shift: true) == null && view.ShowingInfo &&
+        view.Input(ConsoleKey.Escape, true) == null && !view.Closed && !view.ShowingInfo,
+        "I, Shift+I and F3 show update information without submitting work");
+    var single = view.SelectionForQueue(highlighted: true)!;
     Check(!single.Input(ConsoleKey.Escape) && single.Closed && !single.Input(ConsoleKey.Y) &&
         !view.Closed && view.Input(ConsoleKey.Escape, true) == null && view.Closed, "Esc cancels install and returns to tree");
     var focus = single.Choices.Single();
@@ -768,50 +780,48 @@ try
     var pair = new UpdateReview(many);
     pair.Input(ConsoleKey.Spacebar, true);
     pair.Input(ConsoleKey.Spacebar, true);
-    Check(pair.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual(batch.Take(2)), "Space advances in update review");
+    Check(pair.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual(batch.Take(2)), "Space advances in update review");
     var insert = new UpdateReview(many);
     insert.Input(ConsoleKey.Insert, true);
-    insert.Input(ConsoleKey.Insert, true);
-    insert.Input(ConsoleKey.Home, true);
-    insert.Input(ConsoleKey.Insert, true);
-    Check(insert.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[1]]),
-        "Insert marks, advances and unmarks individual packages");
+    insert.Input(ConsoleKey.Spacebar, true);
+    Check(insert.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[0]]),
+        "Insert leaves packages and cursor untouched before Space marks an update");
     var bulkUpdates = new UpdateReview(many with { Result = many.Result with
     {
         Updates = many.Result.Updates.Select((p, i) => p with { Reoffered = i == 1 }).ToArray()
     }});
     bulkUpdates.Input(ConsoleKey.DownArrow, true);
     Check(bulkUpdates.Input(ConsoleKey.Add, false) == null &&
-        bulkUpdates.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[0], batch[2]]),
+        bulkUpdates.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[0], batch[2]]),
         "keypad plus marks only unheld updates without starting work");
     bulkUpdates.Input(ConsoleKey.Multiply, true);
-    Check(bulkUpdates.Input(ConsoleKey.I, true) == null,
+    Check(!bulkUpdates.CanQueue,
         "keypad invert leaves the held update unmarked and keeps the cursor on it");
     bulkUpdates.Input(ConsoleKey.Home, true);
     bulkUpdates.Input(ConsoleKey.Enter, true);
     bulkUpdates.Input(ConsoleKey.Multiply, true);
-    Check(bulkUpdates.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[2]]),
+    Check(bulkUpdates.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[2]]),
         "keypad invert selects the remaining eligible revisions");
     bulkUpdates.Input(ConsoleKey.Subtract, true);
-    Check(bulkUpdates.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[0]]),
+    Check(bulkUpdates.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[0]]),
         "keypad minus restores highlighted update fallback");
     ConsoleKey ReviewSymbol(char symbol, ConsoleKey key, bool shift = false) =>
         SelectionKeys.Resolve(new(symbol, key, shift, false, false)) ?? throw new Exception("Missing selection key");
     Check(bulkUpdates.Input(ReviewSymbol('+', ConsoleKey.OemPlus, true), true, shift: true) == null &&
-        bulkUpdates.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[0], batch[2]]),
+        bulkUpdates.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[0], batch[2]]),
         "main plus marks every eligible update and skips held revisions");
     bulkUpdates.Input(ConsoleKey.Enter, true);
     Check(bulkUpdates.Input(ReviewSymbol('*', ConsoleKey.D8, true), true, shift: true) == null &&
-        bulkUpdates.Input(ConsoleKey.I, true)!.Choices.Single().Ids.SequenceEqual([batch[0]]) && bulkUpdates.HasMarks,
+        bulkUpdates.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.SequenceEqual([batch[0]]) && bulkUpdates.HasMarks,
         "main asterisk inverts eligible revisions without moving the cursor");
     Check(bulkUpdates.Input(ReviewSymbol('-', ConsoleKey.OemMinus), true) == null && !bulkUpdates.HasMarks,
         "main minus clears all update marks without starting an install");
-    var subset = view.Input(ConsoleKey.I, true)!;
+    var subset = view.SelectionForQueue(highlighted: true)!;
     Check(subset.Choices.Single().Ids.SequenceEqual([batch[0], batch[2]]) && !subset.Restart, "Space marks noncontiguous updates");
     subset.Input(ConsoleKey.Escape);
-    var restartPlan = view.Input(ConsoleKey.I, true, shift: true)!;
+    var restartPlan = view.SelectionForQueue(restart: true, highlighted: true)!;
     Check(restartPlan.Choices.Single().Ids.Length == 2 && restartPlan.Restart && restartPlan.Input(ConsoleKey.Y),
-        "cancel preserves marks and Shift+I confirms restart");
+        "cancel preserves marks and Shift+F5 confirms restart");
     Check(view.Input(ConsoleKey.U, true) == null && view.Input(ConsoleKey.R, true) == null,
         "retired install shortcuts do not start an update");
     var local = new Target("local", "local", true, []);

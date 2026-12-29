@@ -38,6 +38,7 @@ Explicit `--host` targets limit the operation to the named computers, even with
 `--config`. Both automatic and explicit inventories supply host definitions and
 global settings for scans, enrollment, inspection, repair and reset.
 Groups organize the inventory.
+To manage a [custom host](active-directory.md#custom-hosts-and-agent-only-management), open the full tree without a `--host` filter. Use **F2** or press **Insert** to add a host and **Delete** to remove one. **C** assigns a Windows credential for domain management. Agent-only hosts use certificates. Use **Shift+F9** to keep changes.
 Scans share a global concurrency limit (default 4, range 1–32).
 Repeat `--host` for several tokens or domain DNS names. Remote selection
 excludes the local machine unless `--local` is specified.
@@ -71,7 +72,9 @@ tree, update review, host management or F7 queue. Use the arrows, Home/End
 or PgUp/PgDn to choose a command. **Enter** uses the same confirmation
 steps as its shortcut. **Esc** or **F2** closes the list.
 Mark and select with the keyboard. Reports and settings are under **F9**.
-**Q** still quits from the tree.
+**F10** quits from the tree or update review.
+
+The footer shows a message, movement and selection hints, then ten numbered function keys. Dim labels indicate unavailable commands. Hold **Shift** to see **5 Job+R**, **6 Hold+R** and **9 Save**. The **+R** means the job has reboot permission under the configured restart policy.
 
 To find out why a command is missing, open **F9** in the tree, update review
 or host management. Highlight a grey command to read the reason in the footer.
@@ -105,7 +108,7 @@ hosts leave the JOB count, even if their rows are still visible.
 
 | State | What you can do |
 |---|---|
-| IDLE | Mark hosts for a new task. If HOLD has entries, use **F7**, then **G** for all or **i** for marked hosts. |
+| IDLE | Mark hosts for a new task. If HOLD has entries, use **F7 → F2** to start all or marked HOLD hosts. |
 | RUNNING | Add idle hosts, even if every slot is busy. **F7** edits waiting work. **F8** pauses new dispatch. |
 | PAUSED | Current steps can finish. Edit waiting work or add more. **F8** resumes JOB and pending restarts. HOLD stays parked. |
 | SAVED | You deferred queue restoration. Press **F7**, then **R** to restore paused and review before **F8**. |
@@ -114,15 +117,25 @@ hosts leave the JOB count, even if their rows are still visible.
 
 | Key | Host tree | Update review | F7 queue |
 |---|---|---|---|
-| **i** | Install from completed scans on marked hosts | Install marked revisions or the highlighted revision | Start marked HOLD hosts when JOB is empty |
+| **F3 / I** | Show host details | Show revision details | Show host or update details |
+| **F2** | Available host actions | Available update actions | Includes start actions for all or marked HOLD hosts when JOB is idle |
 | **F5 / F6** | Fresh scan and eligible offers for marked hosts | Exact marked revisions or the highlighted revision | **Esc** returns to the screen where you add work |
 | **S** | Scan marked hosts | Rescan this host | Save marked HOLD hosts as a named plan |
 | **R** | See **J** for interrupted work | Release a reoffered revision for retry | Toggle reboot permission before an installation starts |
 | **+ / -** | Mark all or clear | Mark eligible offers or clear | Move an entry up or down |
 
-In the tree and update review, **Shift** adds reboot permission to **i**,
-**F5** or **F6**. In the queue use **R** on a host row. Check the confirmation
+In the tree and update review, **Shift** adds reboot permission to **F5** or **F6**. In the queue use **R** on a host row. Check the confirmation
 screen for the effective restart policy.
+
+## Filtering hosts
+
+Press **/** in the tree or choose **Filter hosts** from **F2**. Choose **Hostname or IP address** to match a host name, alias or inventory address without a DNS lookup. Matching ignores case. Plain text such as `srv01` matches anywhere. A wildcard pattern matches the entire name or address. Use `*` for any number of characters and `?` for one. For example, `DTSRV01*` matches names starting with DTSRV01 and `192.168.1.*` matches that address prefix. Clear the field with **Ctrl+U** and press **Enter** to show all hosts.
+
+Alternatively, narrow the tree to hosts ready for scanning or deployment, outdated agents, pending updates, pending reboots, failures or hosts awaiting assessment. **Esc** clears the filter. Filtering preserves OU folds and removes branches without matches.
+
+The header shows matching hosts and hidden marks. Tree commands use only matching marks, including matches inside folded branches. **+**, **−** and **\*** affect just the matches. Clearing the filter brings back the hidden marks. Jobs already queued keep running.
+
+For example, assess a group, filter for **RDA upgrade required**, press **+**, then **P**. Review the deployment count before confirming. Agent-only hosts still require a manual upgrade.
 
 ## Navigating the directory tree
 
@@ -152,29 +165,31 @@ or deleting a saved selection leaves your current marks and queued jobs alone.
 | **Right** | Expand a group or move into its first child. |
 | **Left** | Collapse a group or move to the parent. |
 | **Enter** | Toggle a group, review a completed scan, or manage an unscanned remote host. **Esc** returns to the same tree row. |
-| **M** | Manage a remote host, including after a scan. |
+| **F4** | Manage a remote host, including after a scan. |
 | **F9** | Open the classic menu bar. Left/Right or Tab switches between Hosts, Updates, Plans, History and Options. Up/Down selects and Enter runs or edits. Esc returns. |
 | **F9 → Options → Controller options** | [Manage saved agent pairings](active-directory.md#manage-controller-pairings). Insert adds a verified pin, Space marks rows and Delete forgets the marked or highlighted pairing. |
 | **F7** | Open the unified queue editor. JOB appears above HOLD. |
 | **F8** | Pause or resume dispatch of new work and restarts. |
 | **Home / End** | Move to the first or last item in the tree, update list or menu. |
 | **J** | Review or discard an interrupted update plan. |
-| **Space / Insert** | Mark or clear a host, branch, update or HOLD entry, then move to the next visible row. Branches include hidden descendants. |
+| **Insert** | Add a custom host. In a credential picker, add an account of the matching type. In the saved selections or named plans list, save marked computers or marked HOLD entries. |
+| **Shift+F9** | Review and save the current configuration. A yellow **\*** beside the version means there are unsaved changes. |
+| **Space** | Mark or clear a host, branch, update or HOLD entry, then move to the next visible row. Branches include hidden descendants. |
 | **+** | Select all hosts or all eligible updates in review. Move the highlighted queue entry up. |
 | **-** | Clear host or update marks. Move the highlighted queue entry down. |
 | **\*** | Invert host or update marks. Held updates stay unmarked. |
 | **F5** / **Shift+F5** | Submit to JOB without / with reboot permission. **Y** confirms. |
 | **F6** / **Shift+F6** | Add to HOLD without / with reboot permission. No work starts. |
 | **Delete** | Remove the highlighted waiting host or exact update. In the saved plan picker, remove a plan after confirmation. |
-| **i** | Install pending updates on marked computers. In review, install marked updates on that host. |
+| **/** | Filter the host tree. **Esc** clears the filter. |
 | **f** | In update review, force the marked selection once, or the highlighted **MANUAL** update when nothing is marked. |
-| **Shift+F** | Force the same selection and use the **Shift+I** restart policy. |
-| **Shift+I** | Install the selection and restart only when required by default. Resume remaining updates after intermediate reboots. |
+| **Shift+F** | Force the same selection and use the **Shift+F5** restart policy. |
+| **F10** | Quit from the host tree or update review. |
 | **B** | Reboot only computers reporting a pending Windows Update restart. No install. |
 | **A** / **S** | Assess / scan marked hosts. The tree requires at least one mark. |
 | **P** | Deploy or upgrade agents on marked remote computers. **Y** confirms, **Esc** cancels. No scan. |
 | **1** / **2** | Replace marks with agents to deploy or upgrade / computers ready to scan. |
-| **H** | View the focused computer's full assessment details. Use arrows to scroll and **Esc** to close. |
+| **F3 / I** | View the focused computer's full assessment details. Use arrows to scroll and **Esc** to close. |
 
 In the OU tree and update review, **+**, **-** and **\*** work on both the
 main keyboard and the numeric keypad. On a US keyboard, use **Shift** with
@@ -182,7 +197,7 @@ main keyboard and the numeric keypad. On a US keyboard, use **Shift** with
 These shortcuts keep the cursor in place and include collapsed branches.
 Each computer counts once even if it belongs to several groups. With no marks,
 **A** and **S** in the tree prompt you to select at least one host. Use
-**+** to target the entire inventory. In a single computer's update review,
+**+** to mark all hosts matching the current filter. In a single computer's update review,
 **A** and **S** still target that computer.
 
 A partial group shows `[-]`. The numbers show marked and total membership.
@@ -197,7 +212,7 @@ Press **F9** in the tree or update review. Use the arrow keys to navigate,
 
 * **Hosts** groups discovery, assessment, deployment and host administration.
   **Remove agent** acts on one highlighted remote host and requires confirmation.
-* **Updates** offers scan, install, install and reboot, and reboot pending.
+* **Updates** offers scan, JOB submission with or without reboot permission, and pending reboots.
   The update review starts on this menu. A scan there targets just that host.
 * **Plans** offers a queue, named plans, resume and discard. Resume and discard require
   separate confirmation. Discarding a saved file cannot stop remote work.

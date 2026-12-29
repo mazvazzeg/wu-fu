@@ -17,7 +17,7 @@ one selection and are scanned once.
 
 Press **S** to scan only the marked computers. **Clearing the last mark
 leaves no targets.** Use **+** to select all listed computers. The header shows
-the current scope and count. Press **Q** to leave. Idle review loads configured
+the current scope and count. Press **F10** to leave. Idle review loads configured
 directory inventories but never probes or changes listed hosts. With redirected I/O,
 idle mode prints the plan and exits successfully.
 
@@ -34,7 +34,7 @@ An explicit `--review` forces idle mode. Explicit
 immediately. Scheduled scans should pass `--scan` explicitly.
 
 Move with the arrow or page keys. Enter opens the selected host's updates,
-H shows failure details, Esc returns and Q exits. `--scan` or redirected I/O produces
+F3 shows failure details, Esc returns and F10 exits. `--scan` or redirected I/O produces
 plain output. Exit codes are 0 for success, 1 for skipped, failed or partial
 results, 2 for usage or startup errors, 3 for scheduled reporting errors
 and 130 for cancellation. Leaving an
@@ -69,7 +69,10 @@ does not start renewal. See [rotation and recovery](active-directory.md#rotate-t
 Open **F9 → Options** in the tree, update review or host menu. Enter toggles
 choices or edits a value. Type to replace, Ctrl+U to clear, Enter to apply,
 or Esc to cancel the edit. Source and proxy changes affect subsequent scans.
-Select **Save settings** to preview the destination and current global settings.
+A yellow `*` beside the version indicates unsaved changes. On exit, **S** reviews
+the changes for saving, **D** discards them and **Esc** resumes the session.
+Credentials created in Windows Credential Manager are saved immediately.
+Press **Shift+F9** or select **Save settings** to preview the destination, [custom host edits](active-directory.md#custom-hosts-and-agent-only-management) and current global settings.
 **Y** saves the active configuration or creates `wu-fu.conf` beside the executable.
 The settings include the module, startup action, source, proxy, parallelism, port,
 `state_file`, `restart_policy`, `auto_rescan`, `max_passes`, restart and retry settings,
@@ -77,7 +80,7 @@ The settings include the module, startup action, source, proxy, parallelism, por
 `--port`, `--proxy` and `--no-upgrade`. Set `auto_upgrade=yes` to restore automatic
 agent upgrades.
 
-Saving keeps comments, directory scopes, static inventory and credential references.
+Saving writes edited host definitions and credential names. Removing a custom host also removes its group references. Comments, directory scopes and unrelated hosts are preserved.
 It does not store passwords, runtime discovery results, marks, temporary host filters
 or scan results. A file edited since loading or ignored with `--no-config` will
 not be overwritten. Reload the file before saving again.

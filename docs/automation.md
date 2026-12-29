@@ -84,7 +84,11 @@ smtp_format=html
 auto_email_report=no
 ```
 
-Use **Options → Save settings…** to persist edits. Set up the optional credential with
+Open **F9 → Options → Email settings → SMTP credential**. The list shows
+only SMTP entries. Press **Insert** or **F2** to create one, then **Enter** to
+assign the highlighted name. **Esc** keeps the previous assignment. Choose
+**Clear credential** for anonymous delivery. **Shift+F9** reviews and saves
+the configuration. You can also set up the optional credential with
 `wu-fu.exe --set-smtp-credential mailer` or enter it when prompted on first send.
 SMTP uses the exact username entered. Only Windows credentials interpret
 `DOMAIN\user` as a domain and username.

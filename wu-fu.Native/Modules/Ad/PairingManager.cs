@@ -176,7 +176,13 @@ internal static class PairingManager
         {
             while (true)
             {
-                var key = SelectionKeys.Resolve(await Read(Draw, ct));
+                var input = await Read(Draw, ct);
+                if (Options.SaveShortcut(input))
+                {
+                    status = await options.ConfirmSaveAsync(ct);
+                    continue;
+                }
+                var key = SelectionKeys.Resolve(input);
                 if (key == ConsoleKey.Escape) return;
                 if (key == null || Console.WindowWidth < 71 || Console.WindowHeight < 13) continue;
                 status = "";
@@ -194,7 +200,7 @@ internal static class PairingManager
                             if (value != null)
                             {
                                 options.Edit("certificate_lifetime_months", value);
-                                status = $"Lifetime set to {options.LifetimeMonths} months. Use Options > Save settings to keep it.";
+                                status = $"Lifetime set to {options.LifetimeMonths} months. Use Shift+F9 to keep it.";
                             }
                             break;
                         case ConsoleKey.C:

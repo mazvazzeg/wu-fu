@@ -43,7 +43,7 @@ internal static class HoldTests
             string? log = null;
             var released = view.ConfirmRelease(true, reopened, r => { log = UpdateLog.Entry(r, null); return true; })!;
             check(log!.Contains("HOLD RELEASED") && log.Contains(id.Id.ToString()) && !released.Failed &&
-                released.Completed!.Length == 0 && view.Input(ConsoleKey.I, true)!.Choices.Single().Ids.Single() == id &&
+                released.Completed!.Length == 0 && view.SelectionForQueue(highlighted: true)!.Choices.Single().Ids.Single() == id &&
                 new HoldStore(path).Apply(host, Scan(id)).ReofferedCount == 0, "confirmed release persists and enables an explicit retry");
             await Task.WhenAll(new[] { id, independent }.Select(key => Task.Run(() =>
                 new HoldStore(path).Apply(host, Scan(key), [key]))));

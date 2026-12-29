@@ -17,7 +17,7 @@ workers run. The same actions are available under **F9 → Plans**.
 | Destination | Install only | Allow reboot | When work starts |
 |---|---|---|---|
 | JOB | **F5** | **Shift+F5** | After **Y** confirms, as soon as a worker is free |
-| HOLD | **F6** | **Shift+F6** | **Tab** promotes immediately. **G** or **i** asks for confirmation. |
+| HOLD | **F6** | **Shift+F6** | **Tab** promotes immediately. **F7 → F2** offers start actions with confirmation. |
 
 **F2** and **F9 → Plans** offer two ways to fill either queue, each with
 or without reboot permission. The shortcuts use these defaults.
@@ -33,13 +33,11 @@ or without reboot permission. The shortcuts use these defaults.
 
 To edit a whole group's packages before any work starts, scan the marked
 hosts, then choose **F2 → Scanned updates to HOLD** in the tree. Open **F7**
-and delete the packages you want to omit. **G** starts all remaining HOLD
-hosts after confirmation, including any other hosts already in HOLD.
-Use **i** for just the marked hosts.
+and delete the packages you want to omit. Press **F2** and choose **Start marked HOLD hosts** to run only the marked hosts. **Start all HOLD hosts** includes every host in HOLD, even unmarked ones. Check the host list before confirming with **Y**.
 
 To keep some packages for later, pause dispatch with **F8** first. Choose
 **F2 → Scanned updates to JOB**, confirm and open **F7**. Mark the updates
-to park with **Space** or **Insert** and press **Tab** once. Resume with **F8**.
+to park with **Space** and press **Tab** once. Resume with **F8**.
 A host can appear in both sections.
 Moving a package back appends it to the waiting job for that host. Both sides
 must use the same source, proxy and reboot permission. Once a job starts,
@@ -65,10 +63,11 @@ are independent. Marking updates does not pause workers.
 | **R** | Toggle a host's reboot permission before it starts. Enabling it for a waiting JOB requires **Y**. The restart policy still applies. |
 | **+** / **-** | Move a waiting host up or down within its section, or reorder exact updates within a HOLD host. The main keyboard and keypad both work. |
 | **Delete** | Remove a HOLD host or an exact update in either section before dispatch. Removing the last update removes that host from the section. Deleting a whole JOB using its host row asks for confirmation. |
-| **Left / Right** | Fold or expand revisions. **Enter** toggles the host or shows the selected revision. **H** shows host versions. |
-| **Space / Insert** | Mark or unmark a waiting update and advance. On a HOLD host, toggle its plan selection. |
+| **Left / Right** | Fold or expand revisions. **Enter** toggles the host or shows the selected revision. **F3** shows host versions. |
+| **Insert** | Choose an idle host from inventory and add it to HOLD for a fresh scan. Reboot permission starts off. **R** changes it. |
+| **Space** | Mark or unmark a waiting update and advance. On a HOLD host, toggle its plan selection. |
 | `*` | Invert HOLD host marks. |
-| **G** / **i** | When JOB is idle, start all HOLD hosts or just the marked hosts. Review the scope and confirm with **Y**. If paused, press **F8** to dispatch. |
+| **F2 → Actions** | When JOB is idle, start all HOLD hosts or just the marked hosts. Review the scope and confirm with **Y**. If paused, press **F8** to dispatch. |
 | **F2** | Show available actions for this row. With hosts in HOLD, choose **Remove completed work from saved plan** to toggle cleanup. The menu shows its current setting. |
 | **S** | Save marked HOLD entries and the cleanup setting as a named plan. |
 
@@ -82,7 +81,7 @@ allowing another.
 ## Starting more work while hosts are busy
 
 **Workers 2/4** means two of the four host slots are occupied. Mark other
-computers and use **A**, **S**, **P**, **i**, **Shift+I** or **F5** from the tree.
+computers and use **A**, **S**, **P**, **F5** or **Shift+F5** from the tree.
 Update review targets its own host. **-** clears marks without affecting running
 work. The same `parallel` limit applies across all tasks. You can submit
 more work even at **Workers 4/4**. Each waiting host shows **WAIT** and the
@@ -131,13 +130,13 @@ after reviewing the inventory. Startup actions cannot install Windows updates.
 
 1. Mark hosts or OUs and press **F6** or **Shift+F6**, then **F7**.
 2. Arrange the hosts with **+** and **-**. Use **R** for individual reboot
-   permissions. Use **Space** or **Insert** to toggle inclusion.
+   permissions. Use **Space** to toggle inclusion.
 3. For a recurring host-only plan, leave **Remove completed** off. Press
    **S**, enter a name such as **Patch Tuesday**, then press **Enter**.
    Saving starts no work. Replacing an existing name requires **Y**.
 4. On patch day, refresh discovery and choose **F9 → Plans → Load named plan**.
    The plan opens in HOLD with its per-host reboot permissions. Review it,
-   then press **G** and **Y** to run the full sequence one host at a time.
+   then choose **F2 → Start all HOLD hosts** and confirm with **Y** to run the full sequence one host at a time.
    Individual promotions and subsets run as independent jobs. **Delete** in
    the saved list removes a named plan after confirmation.
 
@@ -185,7 +184,7 @@ never add them to a manual step, even with automatic rescans enabled.
 
 Queues run one host at a time, regardless of the parallel setting.
 An up-to-date automatic host needs no restart.
-With **Shift+I**, each updated host completes any required reboot, verification,
+With **Shift+F5**, each updated host completes any required reboot, verification,
 DC health checks where applicable, and rescan before the next host starts.
 An incomplete scan, pre-existing pending reboot or failed install stops the
 sequence. Restart and verification failures follow the restart failure policy.

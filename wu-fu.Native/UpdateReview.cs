@@ -12,6 +12,10 @@ internal sealed class UpdateReview(Row initial)
     internal Patch? PendingRelease { get; private set; }
     internal string HostLabel => row.Host.Label;
     internal Target Host => row.Host;
+    internal bool ShowingInfo { get; private set; }
+    internal bool HasUpdates => result.Updates.Length != 0;
+    internal bool CanQueue => HasUpdates && !result.RebootRequired && (!row.Failed || row.OnlyReoffers) &&
+        (marked.Count > 0 || !HighlightHeld);
     internal bool HasMarks => marked.Count != 0;
     internal bool HighlightHeld => result.Updates.Length > 0 && result.Updates[index].Reoffered;
     internal bool CanForce => result.Updates.Length > 0 && Selection().Any(ForceCandidate) && !Selection().Any(p => p.Interactive);
@@ -56,6 +60,12 @@ internal sealed class UpdateReview(Row initial)
     {
         notice = null;
         if (PendingRelease != null) return null;
+        if (key is ConsoleKey.F3 or ConsoleKey.I)
+        {
+            if (HasUpdates) ShowingInfo = !ShowingInfo;
+            return null;
+        }
+        if (key == ConsoleKey.Escape && ShowingInfo) { ShowingInfo = false; return null; }
         if (key == ConsoleKey.Escape) { Closed = true; return null; }
         if (key == ConsoleKey.B && canInstall) return InstallPlan.Reboot(row);
         if (result.Updates.Length == 0) return null;
@@ -70,10 +80,10 @@ internal sealed class UpdateReview(Row initial)
         if (SelectionKeys.Apply(key, marked, Enumerable.Range(0, result.Updates.Length)
             .Where(i => !result.Updates[i].Reoffered)))
         {
-            if (marked.Count == 0) notice = " No marks. Install uses the highlighted update unless held.";
+            if (marked.Count == 0) notice = " No marks. Queue commands use the highlighted update unless held.";
             return null;
         }
-        if (key is ConsoleKey.Spacebar or ConsoleKey.Insert or ConsoleKey.Enter)
+        if (key is ConsoleKey.Spacebar or ConsoleKey.Enter)
         {
             if (result.Updates[index].Reoffered)
             {
@@ -83,25 +93,24 @@ internal sealed class UpdateReview(Row initial)
             if (!marked.Add(index)) marked.Remove(index);
             if (key != ConsoleKey.Enter) index = Math.Min(index + 1, result.Updates.Length - 1);
         }
-        else if (key is ConsoleKey.I or ConsoleKey.F)
+        else if (key == ConsoleKey.F)
         {
             if (result.Updates[index].Reoffered && marked.Count == 0) notice = "Held after install. Press R to release.";
             else if (!canInstall) notice = "Install unavailable while other operations are running.";
             else
             {
                 var selected = Selection().ToArray();
-                if (key == ConsoleKey.I) return InstallPlan.Single(row, selected, shift);
                 if (selected.Any(p => p.Interactive))
                     notice = "Silent install failed. Unmark INTERACTIVE updates or rescan to retry.";
                 else if (!selected.Any(ForceCandidate))
-                    notice = "Include a MANUAL update or use i for ordinary updates.";
+                    notice = "Include a MANUAL update or use F5 for ordinary updates.";
                 else return InstallPlan.ForceOnce(row, selected, shift, policy ?? result.Info?.Route ?? new());
             }
         }
         return null;
     }
 
-    public void Draw(bool canInstall, bool alwaysRestart, UpdateRoute policy, QueueStatus queue)
+    public void Draw(UpdateRoute policy, QueueStatus queue)
     {
         int w = Math.Max(1, Console.WindowWidth - 1), h = Console.WindowHeight - 1, y = 0;
         void Line(string message, ConsoleColor color = ConsoleColor.Gray, bool highlight = false)
@@ -115,7 +124,7 @@ internal sealed class UpdateReview(Row initial)
         }
         void Wrap(string message, ConsoleColor color)
         {
-            while (message.Length > 0 && y < h - 2)
+            while (message.Length > 0 && y < h - 4)
             {
                 int width = Math.Min(w, message.Length);
                 if (width < message.Length && message.LastIndexOf(' ', width) is > 0 and var split)
@@ -135,7 +144,7 @@ internal sealed class UpdateReview(Row initial)
         {
             var text = check.Details;
             if (text.Length > w * Math.Clamp(h - y - 10, 1, 4))
-                text = $"Assessment: {check.Summary}. Esc then H for details.";
+                text = $"Assessment: {check.Summary}. Esc then F3 for details.";
             Wrap(" " + text, check.Ready ? ConsoleColor.Green : ConsoleColor.Yellow);
         }
         if (row.Host.Health is { } health)
@@ -156,7 +165,10 @@ internal sealed class UpdateReview(Row initial)
                 item.ManualReason(policy) is { } reason ? $" MANUAL ({(policy.AbortInteractive ? "abort" : "skip")}) | {reason} | {item.Title}" :
                 item.MayPrompt && policy.ForceInteractive ? $" FORCED | Try silent installation separately | {item.Title}" :
                 $" {index + 1}/{result.Updates.Length}   {item.Title}";
-            int slots = Math.Max(1, h - y - 4 - Math.Min(4, (title.Length + w - 1) / w));
+            if (ShowingInfo) title = $" {item.Kb}   {item.Severity}   {(item.Cached ? "Cached" : "Not cached")}   " +
+                $"ID {item.Identity?.Id:D} rev {item.Identity?.Revision}   {title}";
+            int detailRows = Math.Min(ShowingInfo ? 5 : 2, (title.Length + w - 1) / w);
+            int slots = Math.Max(1, h - y - 5 - detailRows);
             int first = viewport.Show(index, result.Updates.Length, slots);
             Line("     KB             SEVERITY   CACHE   TITLE", ConsoleColor.Cyan);
             for (int i = first; i < Math.Min(result.Updates.Length, first + slots); i++)
@@ -167,29 +179,23 @@ internal sealed class UpdateReview(Row initial)
                     (label == "" ? "" : label + "  ") + Dashboard.Detail(patch),
                     patch.Reoffered || label != "" ? ConsoleColor.Yellow : i == index ? ConsoleColor.White : ConsoleColor.Gray, i == index);
             }
-            while (y < h - 3 - Math.Min(4, (title.Length + w - 1) / w)) Line("");
+            while (y < h - 4 - detailRows) Line("");
             Wrap(title, ConsoleColor.White);
         }
         else if (result.Info?.Scan is { LostOffers: true } prior)
             Wrap($" No current offers. Prior WUA cache had {prior.PriorCount}. {prior.PriorKbs}", ConsoleColor.Yellow);
         else if (!row.Failed) Line(" No pending updates.", ConsoleColor.Green);
-        while (y < h - 3) Line("");
-        if (y < h - 2) Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
-        Line(notice ?? (result.Updates.Length > 0
-            ? SelectionKeys.Hint(w, "Toggle", queue)
-            : " Esc Return to tree  F1 Help  " + SelectionKeys.QueueHint(queue)), ConsoleColor.White);
-        Line(canInstall && result.Updates.Length > 0 && result.Updates[index].Reoffered && !HasMarks
-                ? result.RebootRequired && !result.RestartScheduled
-                    ? " F2 Actions   F9 Menu     R Release hold     B Reboot only     Esc Back"
-                    : " F2 Actions   F9 Menu     R Release hold     Esc Back"
-                : canInstall && result.RebootRequired && !result.RestartScheduled
-                ? " F2 Actions   F9 Menu     B Reboot only     Esc Back"
-                : canInstall && result.Updates.Any(p => !p.Reoffered) && (!row.Failed || row.OnlyReoffers) && !result.RebootRequired
-                ? Selection().Any(ForceCandidate)
-                    ? " F2 Actions  F9 Menu  i Install  f Force  Shift+I/F +reboot  Esc Back"
-                : w < 108 ? " F2 Actions  F9 Menu  F5 JOB  F6 HOLD  i Install  Shift +reboot  Esc Back"
-                : $" F2 Actions  F9 Menu  F5 JOB  F6 HOLD  Shift +reboot  i Install  Shift+I {InstallPlan.RestartLabel(alwaysRestart)}  Esc Back"
-                : " F2 Actions   F9 Menu     Esc Back", ConsoleColor.White, true);
+        y = Math.Max(0, Math.Min(y, h - 4));
+        while (y < h - 4) Line("");
+        Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
+        string hint = HighlightHeld && !HasMarks ? "Held after install. R releases the highlighted revision." :
+            result.RebootRequired ? "Reboot pending. B requests a restart." :
+            CanForce ? "MANUAL selection. F tries a silent install. Shift+F allows reboot." :
+            ShowingInfo ? "Update information   Esc closes details." :
+            HasUpdates ? "Queue the marked updates, or the highlighted update when none are marked." : "No updates to select.";
+        Line(" " + (notice ?? hint), notice == null ? ConsoleColor.Cyan : ConsoleColor.Yellow);
+        Line(HasUpdates ? SelectionKeys.Hint(w, "Toggle") : " Esc Return to tree", ConsoleColor.White);
+        Line("");
     }
 }
 

@@ -236,7 +236,7 @@ internal static partial class Dashboard
                 async Task CompleteInstall(string summary, ScanResult result)
                 {
                     var readiness = Readiness.Scan;
-                    if (installation!.AutoUninstallRda && !row.Host.Local && !installation.PendingOnly)
+                    if (installation!.AutoUninstallRda && !row.Host.Local && !row.Host.AgentOnly && !installation.PendingOnly)
                     {
                         bool parked;
                         lock (gate) parked = queue.Hold?.Contains(row.Host) == true;
@@ -644,9 +644,9 @@ internal static partial class Dashboard
                 review.Update(host, outcome);
                 if (updates?.Host.Name.Equals(host.Name, StringComparison.OrdinalIgnoreCase) == true) updates = null;
             }
-            int selected = 0, scroll = 0, saveScroll = 0;
+            int selected = 0, scroll = 0;
             var tree = new ListViewport();
-            bool detail = false, savePending = false;
+            bool detail = false;
             string? notice = logFailed ? "Unable to write the update log." : null;
             Target[]? pendingDeployment = null;
             string? deploymentPrompt = null;
@@ -664,12 +664,12 @@ internal static partial class Dashboard
                     int dc = snapshot.Count(r => r.Check != null);
                     int ok = snapshot.Count(r => r.Check?.Ready == true);
                     int unavailable = snapshot.Count(r => r.Check is { Health: null });
-                    notice = $"DC health: {ok}/{dc} OK, {dc - ok - unavailable} failed, {unavailable} unverified. H for details.";
+                    notice = $"DC health: {ok}/{dc} OK, {dc - ok - unavailable} failed, {unavailable} unverified. F3 for details.";
                 }
                 else if (action == TreeAction.Deploy)
                 {
                     int ready = snapshot.Count(r => r.ReadyFor == Readiness.Scan && !r.Failed);
-                    notice = $"Deployment finished. {ready}/{snapshot.Length} ready to scan. H for details.";
+                    notice = $"Deployment finished. {ready}/{snapshot.Length} ready to scan. F3 for details.";
                 }
                 else if (action == TreeAction.Scan)
                 {
@@ -698,10 +698,10 @@ internal static partial class Dashboard
                         manual > 0 ? $"{completedReport!.Summary}. {manual} MANUAL skipped. F9 History for results." :
                         skipped > 0 ? $"Finished. {skipped} removed from queue, {snapshot.Count(r => r.Failed)} failed. F9 History for results." :
                         snapshot.Length == 1 ? snapshot[0].State :
-                        $"{(installation!.PendingOnly ? "Reboot" : "Install")} complete. {snapshot.Count(r => !r.Failed)}/{snapshot.Length} succeeded. H for details.";
+                        $"{(installation!.PendingOnly ? "Reboot" : "Install")} complete. {snapshot.Count(r => !r.Failed)}/{snapshot.Length} succeeded. F3 for details.";
                     if (!active.Any(b => b.Installation != null)) CheckRecovery();
                     if (pendingQueue != null && active.Count == 0) recoveryPrompt = true;
-                    if (saved != null) notice = "Interrupted plan saved. F9 Plans   H Host details";
+                    if (saved != null) notice = "Interrupted plan saved. F9 Plans   F3 Host details";
                 }
                 if (logFailed) { notice = "Cannot write update log. Check LocalAppData permissions."; logFailed = false; }
                 if (reportError != null) notice = "History write failed. " + Clean(reportError);
@@ -945,6 +945,12 @@ internal static partial class Dashboard
                     var snapshot = active.SelectMany(b => b.Published)
                         .Where(row => ReferenceEquals(review.Status(row.Host), row)).ToArray();
                     var status = QueueStatus.Read(snapshot, staged.HostCount, options.Parallel, pool, pendingQueue);
+                    if (updates == null)
+                    {
+                        var prior = review.Entries.ElementAtOrDefault(selected)?.Key;
+                        selected = review.Refresh(selected);
+                        if (prior != review.Entries.ElementAtOrDefault(selected)?.Key) { detail = false; scroll = 0; }
+                    }
                     bool canInstall = installer != null;
                     if (queueOpen && confirmation == null)
                     {
@@ -979,14 +985,17 @@ internal static partial class Dashboard
                         else confirmation = stagedConfirmation.Plan.WithPolicies(options);
                         continue;
                     }
-                    bool saveVisible = false;
+                    bool showKeys = confirmation == null && pendingDeployment == null && !recoveryPrompt && updates?.PendingRelease == null;
+                    bool shifted = showKeys && CommandBar.ShiftDown;
+                    var bar = CommandBar.ForDashboard(review, selected, updates, status, action == TreeAction.Idle, canInstall,
+                        Admission() == null && saved == null && recoveryError == null, snapshot, staged);
                     void Background()
                     {
-                        if (savePending) saveVisible = options.DrawSave(ref saveScroll);
-                        else if (confirmation != null) confirmation.Draw(options);
-                        else if (updates != null) updates.Draw(canInstall, options.AlwaysRestart, options.Route, status);
+                        if (confirmation != null) confirmation.Draw(options);
+                        else if (updates != null) updates.Draw(options.Route, status);
                         else Draw(snapshot, selected, tree, detail, scroll, options, review, action, notice, status,
                             confirming: pendingDeployment != null, installation: installation);
+                        if (showKeys) bar.Draw(shifted);
                     }
                     var size = (Console.WindowWidth, Console.WindowHeight);
                     Background();
@@ -1038,8 +1047,13 @@ internal static partial class Dashboard
                                 if (active.Any(b => b.Worker.IsCompleted || !b.Rows.AsSpan().SequenceEqual(b.Published)) ||
                                     status.Jobs > 0 && pool.Free != status.Limit - status.Workers) break;
                         }
+                        if (showKeys && shifted != CommandBar.ShiftDown)
+                        {
+                            shifted = !shifted;
+                            bar.Draw(shifted);
+                        }
                         var now = DateTime.Now;
-                        if (second != now.Second && updates == null && !savePending && confirmation == null &&
+                        if (second != now.Second && updates == null && confirmation == null &&
                             !recoveryPrompt && pendingDeployment == null)
                         {
                             second = now.Second;
@@ -1072,7 +1086,15 @@ internal static partial class Dashboard
                             continue;
                         }
                         PlanCommand planAction = PlanCommand.None;
-                        bool commandsAllowed = !savePending && !recoveryPrompt && confirmation == null && pendingDeployment == null;
+                        bool commandsAllowed = !recoveryPrompt && confirmation == null && pendingDeployment == null;
+                        string? picked = null;
+                        (HostFilter Kind, string? Pattern)? filter = null;
+                        if (commandsAllowed && Options.SaveShortcut(inputKey))
+                        {
+                            notice = await options.ConfirmSaveAsync(ct);
+                            updates?.Notify(notice);
+                            continue;
+                        }
                         if (commandsAllowed && inputKey.Key is ConsoleKey.F9 or ConsoleKey.F2)
                         {
                             if (!active.Any(b => b.Installation != null)) CheckRecovery();
@@ -1081,55 +1103,79 @@ internal static partial class Dashboard
                                 snapshot, Admission(), active.Any(b => b.Installation?.Recovering == true), saved, recoveryError, picker.Path);
                             var menu = new CommanderMenu(options, updates == null ? MenuView.Tree : MenuView.Updates,
                                 action == TreeAction.Idle, context);
-                            var command = await menu.ShowAsync(Background, ct, inputKey.Key == ConsoleKey.F2);
-                            if (menu.Selection != SelectionCommand.None)
+                            bool ApplyState()
                             {
-                                Background();
+                                if (options.StateFile != statePath)
+                                {
+                                    try
+                                    {
+                                        if (staged.HostCount > 0 && statePath != null)
+                                        {
+                                            // Detach a saved draft when switching files. Do not copy
+                                            // its outstanding work into a second recovery file.
+                                            PlanStore.EditQueue(statePath, QueueChange.Create(queue,
+                                                queue with { Hold = staged.CaptureHold() }));
+                                            staged = new(InstallPlan.EmptyDraft(), null);
+                                            notice = "HOLD kept in the previous recovery file.";
+                                        }
+                                        queue = QueueState.Empty(options.Port);
+                                        if (staged.HostCount > 0)
+                                        {
+                                            if (!PlanStore.ReadState(options.StateFile!).Empty)
+                                                throw new IOException("The selected recovery file already contains work.");
+                                            SaveHold();
+                                        }
+                                        statePath = options.StateFile;
+                                        CheckRecovery();
+                                        recoveryPrompt = saved != null || recoveryError != null || pendingQueue != null;
+                                        if (recoveryPrompt) return false;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        options.SetStateFile(statePath ?? "off");
+                                        notice = Clean(ex.Message);
+                                        return false;
+                                    }
+                                }
+                                return true;
+                            }
+                            async Task<bool> OpenChild(MenuItem item, Func<MenuOrigin> parent)
+                            {
                                 try
                                 {
-                                    var selections = new SelectionStore(SelectionStore.PathFor(picker.Path));
-                                    notice = await selections.ShowAsync(menu.Selection, review, Background, ct);
+                                    if (item.Key == ConsoleKey.Divide)
+                                    {
+                                        filter = await review.PickFilter(Background, ct, parent);
+                                        return filter != null;
+                                    }
+                                    if (item.Selection != SelectionCommand.None)
+                                    {
+                                        Background();
+                                        var selections = new SelectionStore(SelectionStore.PathFor(picker.Path));
+                                        notice = await selections.ShowAsync(item.Selection, review, Background, ct, parent);
+                                        return notice != null;
+                                    }
+                                    if (item.Key == ConsoleKey.C && updates == null &&
+                                        CustomHostEditor.CredentialNotice(review.Entries[selected]) == null)
+                                    {
+                                        picked = await CustomHostEditor.PickCredential(review.Entries[selected].Members[0], Background, ct, parent);
+                                        return picked != null;
+                                    }
+                                    return true;
                                 }
                                 catch (Exception ex) when (ex is not OperationCanceledException)
                                 {
-                                    notice = "Selection error. " + Clean(ex.Message);
+                                    await ConsoleForm.Read(() => Prompt.Box("ACTION FAILED", Clean(ex.Message), "Any key to return", true), ct);
+                                    return false;
                                 }
-                                continue;
                             }
-                            if (options.StateFile != statePath)
+                            var command = await menu.ShowAsync(Background, ct, inputKey.Key == ConsoleKey.F2, OpenChild, ApplyState);
+                            if (menu.Selection != SelectionCommand.None || !ApplyState()) continue;
+                            if (menu.Save)
                             {
-                                try
-                                {
-                                    if (staged.HostCount > 0 && statePath != null)
-                                    {
-                                        // Detach a saved draft when switching files. Do not copy
-                                        // its outstanding work into a second recovery file.
-                                        PlanStore.EditQueue(statePath, QueueChange.Create(queue,
-                                            queue with { Hold = staged.CaptureHold() }));
-                                        staged = new(InstallPlan.EmptyDraft(), null);
-                                        notice = "HOLD kept in the previous recovery file.";
-                                    }
-                                    queue = QueueState.Empty(options.Port);
-                                    if (staged.HostCount > 0)
-                                    {
-                                        if (!PlanStore.ReadState(options.StateFile!).Empty)
-                                            throw new IOException("The selected recovery file already contains work.");
-                                        SaveHold();
-                                    }
-                                    statePath = options.StateFile;
-                                    CheckRecovery();
-                                    recoveryPrompt = saved != null || recoveryError != null || pendingQueue != null;
-                                    if (recoveryPrompt) continue;
-                                }
-                                catch (Exception ex)
-                                {
-                                    options.SetStateFile(statePath ?? "off");
-                                    notice = Clean(ex.Message);
-                                    continue;
-                                }
+                                notice = await options.ConfirmSaveAsync(ct);
+                                updates?.Notify(notice);
                             }
-                            savePending = menu.Save;
-                            saveScroll = 0;
                             if (menu.OpenCredentials) await CredentialManager.ShowAsync(ct, options);
                             if (menu.OpenController) await PairingManager.Show(options, PairingChanged, ct);
                             if (menu.OpenHistory)
@@ -1148,7 +1194,19 @@ internal static partial class Dashboard
                             continue;
                         }
                         if (SelectionKeys.Resolve(inputKey) is not { } key) continue;
-                        if (planAction == PlanCommand.None && !savePending && !recoveryPrompt && confirmation == null && pendingDeployment == null)
+                        if (commandsAllowed && updates == null && (key == ConsoleKey.Divide || inputKey.KeyChar == '/'))
+                        {
+                            filter ??= await review.PickFilter(Background, ct);
+                            if (filter != null)
+                            {
+                                selected = review.Refresh(selected, filter.Value.Kind, filter.Value.Pattern);
+                                detail = false;
+                                scroll = 0;
+                                notice = null;
+                            }
+                            continue;
+                        }
+                        if (planAction == PlanCommand.None && commandsAllowed)
                             planAction = key switch
                             {
                                 ConsoleKey.F5 or ConsoleKey.F6 => QueueCommands.Destination(key == ConsoleKey.F6, updates != null),
@@ -1228,7 +1286,8 @@ internal static partial class Dashboard
                                 {
                                     if (planAction == PlanCommand.Load)
                                     {
-                                        var named = await picker.LoadAsync(ct);
+                                        var named = await picker.LoadAsync(ct, staged.HostCount == 0 ? null :
+                                            () => staged.SaveNamed(options, review, picker, SaveHold, ct));
                                         if (named == null) continue;
                                         if (staged.HostCount > 0 && !await picker.ConfirmReplace(false, ct)) continue;
                                         var loaded = new PlanQueue(named, options.Route, options.Targets);
@@ -1270,8 +1329,9 @@ internal static partial class Dashboard
                             }
                             continue;
                         }
-                        if (key == ConsoleKey.Q)
+                        if (key == ConsoleKey.F10)
                         {
+                            if (!await options.ConfirmExitAsync(ct)) continue;
                             if (active.Any(b => !b.Worker.IsCompleted)) stop.Cancel();
                             break;
                         }
@@ -1330,25 +1390,6 @@ internal static partial class Dashboard
                         }
                         bool navigation = key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.Home
                             or ConsoleKey.End or ConsoleKey.PageUp or ConsoleKey.PageDown;
-                        if (savePending)
-                        {
-                            if (navigation)
-                            {
-                                saveScroll = ListViewport.Scroll(key, saveScroll, int.MaxValue, Math.Max(1, Console.WindowHeight - 3));
-                                continue;
-                            }
-                            if (key is not (ConsoleKey.Y or ConsoleKey.Escape)) continue;
-                            savePending = false;
-                            if (key != ConsoleKey.Y || !saveVisible) { notice = "Save cancelled."; continue; }
-                            try
-                            {
-                                options.SaveSettings();
-                                notice = "Saved " + Clean(options.SavePath);
-                            }
-                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-                            { notice = "Save failed. " + Clean(ex.Message); }
-                            continue;
-                        }
                         if (confirmation != null)
                         {
                             if (confirmation.Input(key) && canInstall)
@@ -1384,12 +1425,12 @@ internal static partial class Dashboard
                             continue;
                         }
                         bool singleHost = updates != null;
-                        if (updates != null && key is ConsoleKey.S or ConsoleKey.H or ConsoleKey.A or ConsoleKey.P
-                            or ConsoleKey.M or ConsoleKey.X or ConsoleKey.D or ConsoleKey.D1 or ConsoleKey.D2)
+                        if (updates != null && key is ConsoleKey.S or ConsoleKey.A or ConsoleKey.P
+                            or ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.D or ConsoleKey.D1 or ConsoleKey.D2)
                             updates = null;
                         if (updates != null)
                         {
-                            if (key is ConsoleKey.I or ConsoleKey.B or ConsoleKey.F && Admission() is { } blocked)
+                            if (key is ConsoleKey.B or ConsoleKey.F && Admission() is { } blocked)
                             {
                                 updates.Notify(blocked);
                                 continue;
@@ -1407,88 +1448,18 @@ internal static partial class Dashboard
                             Submit(TreeAction.Deploy, confirmed);
                             continue;
                         }
-                        if (key == ConsoleKey.Escape) { detail = false; scroll = 0; continue; }
-                        if (detail && navigation)
+                        if (key == ConsoleKey.Escape)
                         {
-                            var host = review.Entries[selected].Members[0];
-                            int width = Math.Max(1, Console.WindowWidth - 3);
-                            int count = DetailLines(host, review.Status(host), width).Length;
-                            scroll = ListViewport.Scroll(key, scroll, count, Math.Clamp((Console.WindowHeight - 1) / 4, 1, 7));
-                            continue;
-                        }
-                        if (key == ConsoleKey.H && !review.Entries[selected].IsGroup)
-                        {
-                            detail = !detail;
+                            if (!detail && review.Filter != HostFilter.All) selected = review.Refresh(selected, HostFilter.All);
+                            detail = false;
                             scroll = 0;
                             continue;
                         }
-                        detail = false;
-                        scroll = 0;
-                        var current = review.Entries[selected];
-                        if (key == ConsoleKey.Enter && !current.IsGroup && review.Status(current.Members[0]) is { Done: true, Result: not null } scanned)
-                        {
-                            updates = new UpdateReview(scanned);
-                            continue;
-                        }
-                        if (review.ApplySelectionKey(key))
-                        {
-                            if (review.Count == 0) notice = "Selection cleared.";
-                            continue;
-                        }
-                        if (action != TreeAction.Idle && (key is ConsoleKey.D or ConsoleKey.M or ConsoleKey.X or ConsoleKey.J ||
-                            key == ConsoleKey.Enter && !current.IsGroup))
-                        {
-                            notice = "Wait for active work before changing inventory, managing an agent or opening recovery.";
-                            continue;
-                        }
-                        if (key is ConsoleKey.I or ConsoleKey.B)
-                        {
-                            if (Admission() is { } reason) notice = reason;
-                            else if (!canInstall) notice = "Installation unavailable.";
-                            else if (review.Count == 0) notice = "Mark computers or OUs with Space or Insert first.";
-                            else confirmation = InstallPlan.MarkedHosts(review, shift, key == ConsoleKey.B)
-                                .WithPolicies(options);
-                            continue;
-                        }
-                        if (key == ConsoleKey.J)
-                        {
-                            CheckRecovery();
-                            recoveryPrompt = saved != null || recoveryError != null || pendingQueue != null;
-                            if (!recoveryPrompt) notice = options.StateFile == null ? "Recovery disabled. Change in F9 Options." : "No unfinished plan.";
-                            continue;
-                        }
-                        if (key == ConsoleKey.P && deployment != null)
-                        {
-                            if (Admission() is { } error) { notice = error; continue; }
-                            var targets = WorkPool.IdleTargets(singleHost ? current.Members.Where(t => !t.Local && t.SkipReason == null)
-                                : review.DeploymentTargets(), snapshot);
-                            if (targets.Length == 0)
-                            {
-                                notice = "Mark idle remote computers with Space or Insert before deploying.";
-                                continue;
-                            }
-                            pendingDeployment = targets;
-                            int excluded = singleHost ? 0 : review.Count - targets.Length;
-                            string verb = options.NoUpgrade ? "Deploy" : "Deploy or upgrade";
-                            string skipped = excluded == 0 ? "" : $" {excluded} excluded.";
-                            string hosts = targets.Length == 1 ? "host" : "hosts";
-                            deploymentPrompt = $"{verb} RDA on {targets.Length} remote {hosts}?{skipped} No scan.";
-                            continue;
-                        }
-                        if (key is ConsoleKey.D1 or ConsoleKey.NumPad1 or ConsoleKey.D2 or ConsoleKey.NumPad2)
-                        {
-                            bool deploy = key is ConsoleKey.D1 or ConsoleKey.NumPad1;
-                            int count = review.MarkReady(deploy ? Readiness.Deploy : Readiness.Scan);
-                            notice = count == 0 ? "No matching hosts. Selection unchanged."
-                                : deploy ? $"Marked {count} for deployment or upgrade. Press P to review and confirm."
-                                : $"Marked {count} ready to scan. Press S to scan the selection.";
-                            continue;
-                        }
-                        if (key == ConsoleKey.D && discovery?.DiscoveryLabel != null)
+                        if (key == ConsoleKey.D && action == TreeAction.Idle && discovery?.DiscoveryLabel != null)
                         {
                             using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
                             Draw(snapshot, selected, tree, detail, scroll, options, review, action,
-                                "Reading directory...  Esc Cancel   Q Quit", status, busy: true);
+                                "Reading directory...  Esc Cancel   F10 Quit", status, busy: true);
                             try
                             {
                                 var pending = discovery.DiscoverAsync(lookup.Token);
@@ -1497,7 +1468,12 @@ internal static partial class Dashboard
                                     if (Console.KeyAvailable)
                                     {
                                         var input = Console.ReadKey(true).Key;
-                                        if (input == ConsoleKey.Q) { lookup.Cancel(); return 0; }
+                                        if (input == ConsoleKey.F10)
+                                        {
+                                            lookup.Cancel();
+                                            if (await options.ConfirmExitAsync(ct)) return 0;
+                                            break;
+                                        }
                                         if (input == ConsoleKey.Escape) { lookup.Cancel(); break; }
                                     }
                                     await Task.WhenAny(pending, Task.Delay(60, ct));
@@ -1507,8 +1483,8 @@ internal static partial class Dashboard
                                 lookup.Token.ThrowIfCancellationRequested();
                                 if (inventory.Length == 0) throw new InvalidDataException("No computers found.");
                                 var next = new ReviewSelection(inventory, review);
-                                var previous = review.Entries[selected];
-                                int index = next.Entries.FindIndex(e => e.Key.Equals(previous.Key, StringComparison.OrdinalIgnoreCase));
+                                var previous = review.Entries.ElementAtOrDefault(selected);
+                                int index = next.Entries.FindIndex(e => e.Key.Equals(previous?.Key, StringComparison.OrdinalIgnoreCase));
                                 if (index < 0 || !review.Entries.Any(e => e.Members[0].GroupPath != null))
                                     index = next.Entries.FindIndex(e => e.IsGroup && e.Members[0].GroupPath != null);
                                 selected = Math.Max(0, index);
@@ -1528,6 +1504,121 @@ internal static partial class Dashboard
                             { notice = "Discovery failed. " + Clean(ex.Message); }
                             continue;
                         }
+                        if (review.Entries.Count == 0)
+                        {
+                            notice = "No matching hosts. Press / to change the filter or Esc to clear it.";
+                            continue;
+                        }
+                        if (detail && navigation)
+                        {
+                            var host = review.Entries[selected].Members[0];
+                            int width = Math.Max(1, Console.WindowWidth - 3);
+                            int count = DetailLines(host, review.Status(host), width).Length;
+                            scroll = ListViewport.Scroll(key, scroll, count, Math.Clamp((Console.WindowHeight - 1) / 4, 1, 7));
+                            continue;
+                        }
+                        if (key is ConsoleKey.F3 or ConsoleKey.I && !review.Entries[selected].IsGroup)
+                        {
+                            detail = !detail;
+                            scroll = 0;
+                            continue;
+                        }
+                        var current = review.Entries[selected];
+                        if (key == ConsoleKey.C && CustomHostEditor.CredentialNotice(current) is { } explanation)
+                        {
+                            notice = explanation;
+                            continue;
+                        }
+                        detail = false;
+                        scroll = 0;
+                        if (key is ConsoleKey.Insert or ConsoleKey.Delete or ConsoleKey.C)
+                        {
+                            if (action == TreeAction.Idle) CheckRecovery();
+                            if (CustomHostEditor.Blocked(options, action != TreeAction.Idle, pendingQueue != null ||
+                                saved != null || recoveryError != null, staged, current, key) is { } problem)
+                            {
+                                notice = problem;
+                                continue;
+                            }
+                            try
+                            {
+                                var edited = await CustomHostEditor.EditAsync(options, current.Members[0], key, Background, ct, picked);
+                                if (edited == null) continue;
+                                review = new ReviewSelection(options.Targets, review);
+                                rows = options.Targets.Select(t => new Row(t)).ToArray();
+                                if (key == ConsoleKey.Insert)
+                                {
+                                    int group = review.Entries.FindIndex(e => e.IsGroup && e.Key.StartsWith("custom/"));
+                                    if (group >= 0 && review.Entries[group].Collapsed) review.Navigate(group, ConsoleKey.RightArrow);
+                                }
+                                int found = review.Entries.FindIndex(e => !e.IsGroup && e.Members[0].Name == edited);
+                                selected = found >= 0 ? found : Math.Clamp(selected, 0, Math.Max(0, review.Entries.Count - 1));
+                                notice = $"{edited} changed. Press Shift+F9 to save.";
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            { notice = "Custom host. " + Clean(ex.Message); }
+                            continue;
+                        }
+                        if (key == ConsoleKey.Enter && !current.IsGroup && review.Status(current.Members[0]) is { Done: true, Result: not null } scanned)
+                        {
+                            updates = new UpdateReview(scanned);
+                            continue;
+                        }
+                        if (review.ApplySelectionKey(key))
+                        {
+                            if (review.Count == 0) notice = review.HiddenMarks == 0 ? "Selection cleared." :
+                                $"Matching marks cleared. {review.HiddenMarks} hidden marks kept.";
+                            continue;
+                        }
+                        if (action != TreeAction.Idle && (key is ConsoleKey.D or ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.J ||
+                            key == ConsoleKey.Enter && !current.IsGroup))
+                        {
+                            notice = "Wait for active work before changing inventory, managing an agent or opening recovery.";
+                            continue;
+                        }
+                        if (key == ConsoleKey.B)
+                        {
+                            if (Admission() is { } reason) notice = reason;
+                            else if (!canInstall) notice = "Installation unavailable.";
+                            else if (review.Count == 0) notice = "Mark computers or OUs with Space first.";
+                            else confirmation = InstallPlan.MarkedHosts(review, true, pendingOnly: true)
+                                .WithPolicies(options);
+                            continue;
+                        }
+                        if (key == ConsoleKey.J)
+                        {
+                            CheckRecovery();
+                            recoveryPrompt = saved != null || recoveryError != null || pendingQueue != null;
+                            if (!recoveryPrompt) notice = options.StateFile == null ? "Recovery disabled. Change in F9 Options." : "No unfinished plan.";
+                            continue;
+                        }
+                        if (key == ConsoleKey.P && deployment != null)
+                        {
+                            if (Admission() is { } error) { notice = error; continue; }
+                            var targets = WorkPool.IdleTargets(singleHost ? current.Members.Where(t => !t.Local && !t.AgentOnly && t.SkipReason == null)
+                                : review.DeploymentTargets(), snapshot);
+                            if (targets.Length == 0)
+                            {
+                                notice = "Mark idle remote computers with Space before deploying.";
+                                continue;
+                            }
+                            pendingDeployment = targets;
+                            int excluded = singleHost ? 0 : review.Count - targets.Length;
+                            string verb = options.NoUpgrade ? "Deploy" : "Deploy or upgrade";
+                            string skipped = excluded == 0 ? "" : $" {excluded} excluded.";
+                            string hosts = targets.Length == 1 ? "host" : "hosts";
+                            deploymentPrompt = $"{verb} RDA on {targets.Length} remote {hosts}?{skipped} No scan.";
+                            continue;
+                        }
+                        if (key is ConsoleKey.D1 or ConsoleKey.NumPad1 or ConsoleKey.D2 or ConsoleKey.NumPad2)
+                        {
+                            bool deploy = key is ConsoleKey.D1 or ConsoleKey.NumPad1;
+                            int count = review.MarkReady(deploy ? Readiness.Deploy : Readiness.Scan);
+                            notice = count == 0 ? "No matching hosts. Selection unchanged."
+                                : deploy ? $"Marked {count} for deployment or upgrade. Press P to review and confirm."
+                                : $"Marked {count} ready to scan. Press S to scan the selection.";
+                            continue;
+                        }
                         selected = tree.Move(key, selected, review.Entries.Count);
                         if (key is ConsoleKey.RightArrow or ConsoleKey.LeftArrow ||
                             key == ConsoleKey.Enter && review.Entries[selected].IsGroup)
@@ -1535,14 +1626,19 @@ internal static partial class Dashboard
                             selected = review.Navigate(selected, key);
                             continue;
                         }
-                        if (key is ConsoleKey.Spacebar or ConsoleKey.Insert) selected = review.Toggle(selected);
+                        if (key == ConsoleKey.Spacebar) selected = review.Toggle(selected);
                         var focus = review.Entries[selected];
-                        if (key is ConsoleKey.M or ConsoleKey.X && (focus.IsGroup || focus.Members[0].Local || focus.Members[0].SkipReason != null))
+                        if (key == ConsoleKey.X && !focus.IsGroup && focus.Members[0].AgentOnly)
+                        {
+                            notice = Remote.ManualService;
+                            continue;
+                        }
+                        if (key is ConsoleKey.F4 or ConsoleKey.X && (focus.IsGroup || focus.Members[0].Local || focus.Members[0].SkipReason != null))
                         {
                             notice = "Highlight one eligible remote computer first.";
                             continue;
                         }
-                        if ((key is ConsoleKey.Enter or ConsoleKey.M or ConsoleKey.X) && !focus.IsGroup && !focus.Members[0].Local && focus.Members[0].SkipReason == null)
+                        if ((key is ConsoleKey.Enter or ConsoleKey.F4 or ConsoleKey.X) && !focus.IsGroup && !focus.Members[0].Local && focus.Members[0].SkipReason == null)
                         {
                             var outcome = await options.Module.ShowHostAsync(focus.Members[0], options, ct, key == ConsoleKey.X, PairingChanged);
                             if (outcome != null)
@@ -1556,7 +1652,7 @@ internal static partial class Dashboard
                             var targets = singleHost ? focus.Members : review.ScanTargets();
                             if (targets.Length == 0)
                             {
-                                notice = "Select at least one host with Space or Insert, or + for all.";
+                                notice = "Select at least one host with Space, or + for all.";
                                 continue;
                             }
                             Submit(key == ConsoleKey.A ? TreeAction.Assess : TreeAction.Scan, targets);

@@ -58,6 +58,15 @@ try {
         throw "Expected missing directory credential rejection - $output"
     }
     Write-Host 'PASS AD review fails closed before DC lookup with missing credential'
+    $hostToken = 'test-' + [guid]::NewGuid().ToString('N')
+    Set-Content -LiteralPath $config -Encoding ascii -Value @(
+        '[global]', 'deploy_missing=yes', "[host:$hostToken]", 'address=192.0.2.52', "credential=$reference"
+    )
+    $output = (& $exe --host 192.0.2.52 --assess) -join ' '
+    if ($LASTEXITCODE -ne 0 -or $output -notlike "*No saved pin for $hostToken*" -or $output -match 'Kerberos|WinRM') {
+        throw "Expected agent-only enrollment advice without WinRM - $output"
+    }
+    Write-Host 'PASS standalone IPv4 assessment uses the host token and requires manual enrollment'
     'invalid setting' | Set-Content -LiteralPath $config -Encoding ascii
     Test-WuFuInventory 'single.invalid' @('--no-config', '--host', 'single.invalid')
     # Finish with a successful process. The preceding negative test intentionally

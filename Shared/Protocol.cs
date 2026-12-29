@@ -66,7 +66,7 @@ internal sealed record Reply(string Version, int Protocol = 1, ScanResult? Resul
 {
     [JsonIgnore] internal DateTime? PeerExpiryUtc { get; init; }
 }
-internal sealed record Settings(string Owner, string Agent, int Port, string Address);
+internal sealed record Settings(string Owner, string Agent, int Port, string Address, bool PrivateFirewall = false);
 
 [JsonSerializable(typeof(Request))]
 [JsonSerializable(typeof(Reply))]

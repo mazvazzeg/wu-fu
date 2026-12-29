@@ -1,6 +1,6 @@
 namespace WuFu.Native;
 
-internal enum PlanCommand { None, Queue, Resume, Discard, Clear, Load, AddHosts, HoldHosts, AddUpdates, HoldUpdates, Pause, Recovery }
+internal enum PlanCommand { None, Queue, Resume, Discard, Clear, Load, AddHosts, HoldHosts, AddUpdates, HoldUpdates, Pause, Recovery, StartAllHold, StartMarkedHold }
 internal static class QueueCommands
 {
     internal static bool IsAddition(this PlanCommand command) => command is
@@ -78,18 +78,21 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private static readonly string[] Titles = ["Hosts", "Updates", "Plans", "History", "Options"];
     private static readonly MenuItem[] History = [new("Update reports...", ConsoleKey.Enter, Shortcut: "", Reports: true)];
     internal bool OpenHistory { get; private set; }
-    private static readonly MenuItem[] Hosts =
+    private MenuItem[] Hosts =>
     [
         new("Active Directory discovery", ConsoleKey.D), new("Assessment", ConsoleKey.A),
         new("Deploy / upgrade agent", ConsoleKey.P), new("Remove agent...", ConsoleKey.X),
-        new("Manage host", ConsoleKey.M), new("Host information", ConsoleKey.H),
+        new("Manage host", ConsoleKey.F4), new(view == MenuView.Updates ? "Update information" : "Host information", ConsoleKey.F3),
         new("Mark for deployment", ConsoleKey.D1), new("Mark scan-ready hosts", ConsoleKey.D2),
-        new("Quit", ConsoleKey.Q)
+        new("Add host...", ConsoleKey.Insert), new("Assign credential...", ConsoleKey.C),
+        new("Delete host...", ConsoleKey.Delete),
+        .. (view == MenuView.Tree ? new[] { new MenuItem("Filter hosts...", ConsoleKey.Divide, Shortcut: "/") } : []),
+        new("Quit", ConsoleKey.F10)
     ];
     private MenuItem[] Updates =>
     [
-        new("Scan", ConsoleKey.S), new("Install", ConsoleKey.I),
-        new(InstallPlan.RestartLabel(options.AlwaysRestart), ConsoleKey.I, true), new("Reboot pending", ConsoleKey.B),
+        new("Scan", ConsoleKey.S), .. QueueItems(view == MenuView.Updates).Take(2),
+        new("Reboot pending", ConsoleKey.B),
         .. (view == MenuView.Updates ? new[] { new MenuItem("Release held update...", ConsoleKey.R),
             new MenuItem("Force install selection...", ConsoleKey.F),
             new MenuItem(options.AlwaysRestart ? "Force + always reboot" : "Force + reboot if needed", ConsoleKey.F, true) } : Array.Empty<MenuItem>())
@@ -119,11 +122,11 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private static readonly MenuItem[] Host =
     [
         new("Assessment", ConsoleKey.A), new("Deploy / upgrade agent", ConsoleKey.P),
-        new("Remove agent...", ConsoleKey.X), new("Inspect service", ConsoleKey.H),
+        new("Remove agent...", ConsoleKey.X), new("Inspect service", ConsoleKey.V),
         new("Connect / recover pin", ConsoleKey.C), new("Repair RDA", ConsoleKey.R),
         new("Enroll with RDA fingerprint...", ConsoleKey.E),
         new("Forget agent...", ConsoleKey.Delete),
-        new("Edit named credential", ConsoleKey.K), new("Return to tree", ConsoleKey.Escape)
+        new("Edit named credential", ConsoleKey.K), new("Host information", ConsoleKey.F3), new("Return to tree", ConsoleKey.Escape)
     ];
     private static readonly (string Key, string Label, string Hint)[] MainSettings =
     [
@@ -135,7 +138,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         ("rda", "RDA settings...", "Agent port, deployment, upgrades and certificate renewal."),
         ("email", "Email settings...", "Enter or Right opens scheduled reports and SMTP settings."),
         ("credentials", "Credential manager...", "Manage Windows, SMTP, SSH password and SSH private key entries."),
-        ("save", "Save settings...", "Review changes before saving to wu-fu.conf")
+        ("save", "Save settings...", "Shift+F9   Review changes before saving to wu-fu.conf")
     ];
     private static readonly (string Key, string Label, string Hint)[] InstallationSettings =
     [
@@ -155,7 +158,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         ("retry_interval_seconds", "Retry every (sec)", "1 to 300 seconds"),
         ("health_timeout_minutes", "DC health wait (min)", "1 to 240 minutes"),
         ("force_replication", "Force DC replication", "Enter toggles post-reboot sync. Health checks always run."),
-        ("restart_policy", "Restart policy", "Shift+I and Shift+F. Enter toggles required / always after installation."),
+        ("restart_policy", "Restart policy", "Shift+F5/F6 and Shift+F. Enter toggles required / always after installation."),
         ("restart_failure_action", "On restart failure", "Enter toggles abort at threshold / continue regardless of count."),
         ("restart_failure_threshold", "Abort at failures", "Total failed restarts per run. Only used with abort. Default 1.")
     ];
@@ -173,7 +176,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         ("smtp_server", "SMTP server", "Host name or IP. Leave empty to disable email."),
         ("smtp_port", "SMTP port", "1 to 65535. Default 587 with STARTTLS."),
         ("smtp_tls", "SMTP TLS (STARTTLS)", "Enter toggles STARTTLS. No TLS only for anonymous relays."),
-        ("smtp_credential", "SMTP credential", "Use an SMTP entry name or leave blank for anonymous delivery."),
+        ("smtp_credential", "SMTP credential...", "Enter selects an SMTP credential. Insert in the list creates one."),
         ("smtp_from", "SMTP sender", "Sender email address"),
         ("smtp_to", "SMTP recipients", "Email addresses separated by commas"),
         ("smtp_format", "Report email format", "Enter toggles HTML / plain text")
@@ -191,6 +194,14 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         parentIndex is int parent ? Submenu(MainSettings[parent].Key)! : MainSettings;
     private int index;
     private bool replace;
+    internal bool PickingSmtp { get; private set; }
+
+    internal void FinishSmtp(string? name)
+    {
+        PickingSmtp = false;
+        if (name != null) options.Edit("smtp_credential", name);
+    }
+    private string? message;
     public PlanCommand Plan { get; private set; }
     internal SelectionCommand Selection { get; private set; }
     private string? editing, error;
@@ -204,7 +215,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     {
         if (!idle && !item.Reports && !item.Plan.IsAddition() &&
             item.Plan is not (PlanCommand.Queue or PlanCommand.Load or PlanCommand.Pause or PlanCommand.Clear) &&
-            (item.Plan != PlanCommand.None || item.Key is ConsoleKey.M or ConsoleKey.X or ConsoleKey.D or ConsoleKey.R))
+            (item.Plan != PlanCommand.None || item.Key is ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.D or ConsoleKey.R))
             return Busy;
         return context?.Reason(item);
     }
@@ -216,16 +227,16 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         if (view == MenuView.Host) commands.AddRange(Host.Where(i => i.Key != ConsoleKey.Escape));
         else
         {
-            if (view == MenuView.Updates) commands.AddRange(Updates);
-            commands.AddRange(Hosts.Where(i => i.Key is not (ConsoleKey.Q or ConsoleKey.D1 or ConsoleKey.D2)));
-            if (view == MenuView.Tree) commands.AddRange(Updates);
+            if (view == MenuView.Updates) commands.AddRange(Updates.Where(i => !i.Plan.IsAddition()));
+            commands.AddRange(Hosts.Where(i => i.Key is not (ConsoleKey.F10 or ConsoleKey.D1 or ConsoleKey.D2)));
+            if (view == MenuView.Tree) commands.AddRange(Updates.Where(i => !i.Plan.IsAddition()));
             var plans = Plans;
             commands.AddRange(plans.Where(i => i.Plan.IsAddition()));
             commands.AddRange(plans.Where(i => !i.Plan.IsAddition()));
         }
         return commands.Where(item => Disabled(item) == null).Select(item =>
             context?.FocusedHost is { } host && !item.Reports &&
-                item.Key is ConsoleKey.X or ConsoleKey.H or ConsoleKey.M or ConsoleKey.Enter
+                item.Key is ConsoleKey.X or ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Enter
                 ? item with { Label = item.Label + "   " + host } : item).ToArray();
     }
 
@@ -242,7 +253,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     public ConsoleKeyInfo? Input(ConsoleKeyInfo input)
     {
         var key = input.Key;
-        error = null;
+        error = message = null;
         if (editing != null)
         {
             if (key == ConsoleKey.Escape) editing = null;
@@ -270,6 +281,10 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
             case ConsoleKey.Escape or ConsoleKey.LeftArrow when parentIndex.HasValue:
                 index = parentIndex.Value;
                 parentIndex = null;
+                break;
+            case ConsoleKey.Enter or ConsoleKey.RightArrow when SettingsOpen && Settings[index].Key == "smtp_credential":
+                if (!idle) error = Busy;
+                else PickingSmtp = true;
                 break;
             case ConsoleKey.Enter or ConsoleKey.RightArrow when SettingsOpen && Settings[index].Key == "controller":
                 if (!idle) { error = Busy; break; }
@@ -309,13 +324,13 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
 
     // The overlay owns input until dismissed. Redraw the background only
     // when the dropdown moves, the edit line closes, or the window resizes.
-    public async Task<ConsoleKeyInfo?> ShowAsync(Action background, CancellationToken ct, bool actions = false)
+    public async Task<ConsoleKeyInfo?> ShowAsync(Action background, CancellationToken ct, bool actions = false,
+        Func<MenuItem, Func<MenuOrigin>, Task<bool>>? child = null, Func<bool>? applyState = null)
     {
         if (actions)
         {
-            var item = await ActionMenu.PickAsync(context?.Scope ?? "Commands", Available(), background, ct);
-            if (item == null) return null;
-            return Select(item);
+            var command = await ActionMenu.PickAsync(context?.Scope ?? "Commands", Available(), background, ct, child);
+            return command == null ? null : Select(command);
         }
         bool restore = false;
         while (!Closed)
@@ -323,26 +338,57 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
             ct.ThrowIfCancellationRequested();
             var size = (Console.WindowWidth, Console.WindowHeight);
             if (restore) background();
-            Draw();
+            Draw(drawParent: restore);
             while (!Console.KeyAvailable && size == (Console.WindowWidth, Console.WindowHeight))
                 await Task.Delay(35, ct);
             if (size != (Console.WindowWidth, Console.WindowHeight)) { restore = true; continue; }
             var key = Console.ReadKey(true);
             if ((size.Item1 < 39 || size.Item2 < 8) && key.Key is not (ConsoleKey.Escape or ConsoleKey.F9)) continue;
+            if (Options.SaveShortcut(key))
+            {
+                if (editing != null) { error = "Press Enter to apply the field before saving."; continue; }
+                if (applyState != null && !applyState()) return null;
+                error = null;
+                message = await options.ConfirmSaveAsync(ct);
+                restore = true;
+                continue;
+            }
             var oldTab = tab;
             var oldParent = parentIndex;
             bool wasEditing = editing != null;
             var command = Input(key);
-            if (command != null) return command;
+            if (PickingSmtp)
+            {
+                try
+                {
+                    var name = await CredentialManager.PickAsync(CredentialKind.Smtp, options.Mail.Credential,
+                        "SMTP CREDENTIAL", background, ct, () => Draw(muted: true));
+                    FinishSmtp(name);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    FinishSmtp(null);
+                    error = Dashboard.Clean(ex.Message);
+                }
+                restore = true;
+                continue;
+            }
+            if (command != null)
+            {
+                if (child == null || await child(Commands[index], () => Draw(muted: true))) return command;
+                Closed = false;
+                restore = true;
+                continue;
+            }
             restore = oldTab != tab || oldParent != parentIndex || wasEditing && editing == null;
         }
         return null;
     }
 
-    private void Draw()
+    private MenuOrigin Draw(bool muted = false, bool drawParent = true)
     {
         int w = Console.WindowWidth - 1, h = Console.WindowHeight - 1;
-        if (w < 38 || h < 7) { Prompt.Band(0, " Enlarge window. Esc Back"); return; }
+        if (w < 38 || h < 7) { Prompt.Band(0, " Enlarge window. Esc Back"); return default; }
         int width = Math.Min(w, SettingsOpen ? 66 : tab == 2 ? 52 : 42), x = 0;
         void Write(int col, int row, string s, ConsoleColor bg, ConsoleColor fg)
         {
@@ -363,23 +409,41 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
             start += label.Length + 1;
         }
         int y = 1;
+        bool inactive = muted || parentIndex.HasValue;
         void Row(string s, bool selected = false, bool disabled = false)
         {
             string content = s.Length > width - 4 ? s[..(width - 5)] + "…" : s.PadRight(width - 4);
-            Write(x, y++, "│ " + content + " │", selected ? ConsoleColor.DarkBlue : ConsoleColor.Cyan,
+            Write(x, y++, "│ " + content + " │", selected ? inactive ? ConsoleColor.DarkCyan : ConsoleColor.DarkBlue : ConsoleColor.Cyan,
                 disabled ? selected ? ConsoleColor.Gray : ConsoleColor.DarkGray :
                 selected ? ConsoleColor.White : ConsoleColor.Black);
         }
         void Edge(char left, char right) => Write(x, y++, left + Prompt.Rule(width - 2) + right,
-            ConsoleColor.Cyan, ConsoleColor.Black);
+            ConsoleColor.Cyan, inactive ? ConsoleColor.DarkGray : ConsoleColor.Black);
         var values = options.GlobalValues();
-        int visible = Math.Min(Count, h - 5), first = Math.Max(0, index - visible + 1);
-        if (parentIndex.HasValue)
+        string Setting((string Key, string Label, string Hint) item) =>
+            item.Key == "controller" || Submenu(item.Key) != null ? item.Label.PadRight(width - 5) + ">" :
+            item.Label.PadRight(24) + (item.Key == "save" ? "Shift+F9" : values.GetValueOrDefault(item.Key, ""));
+        if (parentIndex is int parent)
         {
-            string title = "┌─ " + MainSettings[parentIndex.Value].Label.TrimEnd('.') + "   Esc Back ";
-            Write(x, y++, title + Prompt.Rule(width - title.Length - 1) + "┐", ConsoleColor.Cyan, ConsoleColor.Black);
+            if (drawParent)
+            {
+                Edge('┌', '┐');
+                int startRow = Math.Max(0, parent - (h - 5) + 1);
+                for (int i = startRow; i < Math.Min(MainSettings.Length, startRow + h - 5); i++)
+                    Row(Setting(MainSettings[i]), i == parent);
+                Edge('└', '┘');
+            }
+            inactive = muted;
+            (x, y) = new MenuOrigin(x, 1).Child(w, h - 2);
+            width = Math.Min(width, w - x);
+            string title = "┌─ " + MainSettings[parent].Label.TrimEnd('.') + "   Esc Back ";
+            title = title[..Math.Min(width - 1, title.Length)];
+            Write(x, y++, title + Prompt.Rule(width - title.Length - 1) + "┐",
+                muted ? ConsoleColor.DarkGray : ConsoleColor.DarkBlue, ConsoleColor.White);
         }
         else Edge('┌', '┐');
+        var origin = new MenuOrigin(x, y - 1);
+        int visible = Math.Min(Count, h - y - 3), first = Math.Max(0, index - visible + 1);
         var commands = Commands;
         for (int i = first; i < first + visible; i++)
         {
@@ -388,19 +452,13 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
                 var item = commands[i];
                 Row(item.Format(width - 4), i == index, Disabled(item) != null);
             }
-            else
-            {
-                var item = Settings[i];
-                string value = values.GetValueOrDefault(item.Key, "");
-                // Use a single-cell marker even in legacy console fonts.
-                Row(item.Key == "controller" || Submenu(item.Key) != null ? item.Label.PadRight(width - 5) + ">" : item.Label.PadRight(24) + value, i == index, !idle);
-            }
+            else Row(Setting(Settings[i]), i == index, !idle);
         }
         Edge('└', '┘');
         var reason = SettingsOpen ? idle ? null : Busy : Disabled(commands[index]);
         var target = !SettingsOpen && context?.FocusedHost is { } host &&
-            commands[index].Key is ConsoleKey.X or ConsoleKey.H or ConsoleKey.M ? "Highlighted host   " + host : null;
-        var hint = error ?? reason ?? target ?? (editing != null ? "Enter Apply   Esc Cancel   Ctrl+U Clear" :
+            commands[index].Key is ConsoleKey.X or ConsoleKey.F3 or ConsoleKey.F4 ? "Highlighted host   " + host : null;
+        var hint = error ?? message ?? reason ?? target ?? (editing != null ? "Enter Apply   Esc Cancel   Ctrl+U Clear" :
             SettingsOpen ? Settings[index].Hint : "Left/Right Menu    Up/Down Move    Enter Run    Esc Close");
         if (editing != null)
         {
@@ -410,5 +468,6 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         Write(0, h - 1, (" " + hint).PadRight(w)[..w], error == null ? ConsoleColor.DarkBlue : ConsoleColor.DarkRed,
             reason == null ? ConsoleColor.White : ConsoleColor.Yellow);
         Console.ResetColor();
+        return origin;
     }
 }

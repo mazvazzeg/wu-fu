@@ -117,6 +117,13 @@ Test-Decision Repair 'No verifiable enrollment'
         throw 'Incorrect installation, certificate, pairing or firewall scope'
     }
     Write-Output 'PASS simulated fresh install, checksum, controller pin, service and restricted firewall'
+    $fresh.Local = $true
+    $fresh.PrivateFirewall = $true
+    $null = & $install $fresh 'C:\release'
+    if (!$observed.config.PrivateFirewall -or $observed.rule -ne "Private 192.0.2.10 45123 $binary") {
+        throw 'Incorrect manual Private firewall scope'
+    }
+    Write-Output 'PASS simulated local install with controller-only Private rule'
 }
 
 # Exercise the full upgrade path with a real sharing lock on a temporary file.

@@ -6,6 +6,9 @@ internal enum Mode { Scan, Deploy, Inspect, Repair, Reset, Connect, Assess, Enro
 internal sealed record Target(string Name, string Address, bool Local, string[] Groups, string? Credential = null,
     string? SkipReason = null, string[]? GroupPath = null)
 {
+    public bool Custom { get; init; }
+    public bool AgentOnly { get; init; }
+    internal Target? DirectorySource { get; init; }
     public MachineRole? DirectoryRole { get; init; }
     internal string? CredentialDomain { get; init; }
     public string? DirectoryOS { get; init; }
@@ -74,39 +77,43 @@ internal sealed partial class Options
     internal ReportMail Mail { get; } = new();
     public const string Help = """
         Usage: wu-fu.exe [--review | --scan] [--local] [--host NAME] [--config FILE] [--port N]
-          Default       Built-in AD module. Review wu-fu.conf beside wu-fu.exe. Space/Insert marks hosts or groups.
+          Default       Built-in AD module. Review wu-fu.conf beside wu-fu.exe. Space marks hosts or groups.
                         D discovers the joined domain or refreshes configured AD scopes.
-                        Left/Right fold or expand groups. Space/Insert marks and advances.
-                        AD DC identifies domain controllers. H shows role and health.
-                        A assesses in the tree. H shows details. 1 marks deploy/upgrade, 2 scan-ready.
+                        Insert adds a custom host. Delete removes one. C assigns a credential for domain management.
+                        Shift+F9 reviews and saves changes.
+                        Left/Right fold or expand groups. Space marks and advances.
+                        / filters by status, name or address. Try DTSRV01* or 192.168.1.*. Esc clears.
+                        Hidden marks are kept and excluded from tree actions.
+                        F10 quits. AD DC identifies domain controllers. F3 or I shows role and health.
+                        A assesses in the tree. F3 or I shows details. 1 marks deploy/upgrade, 2 scan-ready.
                         P deploys or upgrades marked remote agents only. Confirm with Y. No scan.
                         F9 opens Hosts, Updates, Plans, History and Options. J reviews an interrupted plan.
                         Plans saves named host sequences. Load one to scan and install in order.
           --run-plan NAME   Run a saved queue unattended, honoring its remove-completed setting.
           --restart         With --run-plan, also authorize reboots under restart_policy.
-                        M then X removes a paired RDA from one remote host.
+                        F4 then X removes a paired RDA from one remote host.
                         A assesses and S scans marked hosts. Select at least one host in the tree.
-                        Space/Insert marks hosts, groups, updates or HOLD entries.
+                        Space marks hosts, groups, updates or HOLD entries.
                         Tree and update review: + marks all, - clears, * inverts. Use main keys or keypad.
                         Held updates stay unmarked.
                         F5 adds JOB, F6 adds HOLD. Shift with either allows reboot.
                         F2 offers fresh scans or exact updates in both tree and review.
                         F7 edits both sections. F8 pauses/resumes dispatch. Active steps finish.
-                        Space/Insert marks updates. Tab moves marks immediately. Esc clears marks.
+                        Space marks updates. Tab moves marks immediately. Esc clears marks.
                         Without marks Tab transfers a waiting host or update. R changes reboot permission.
                         + moves up, - moves down, Delete removes a waiting host or exact update.
-                        G starts all HOLD hosts when idle. i starts marked hosts. * inverts HOLD marks.
+                        In F7, use F2 to start all or marked HOLD hosts when idle. * inverts HOLD marks.
                         F2 opens available actions. F9 shows unavailable actions and explains why.
                         In F7, F2 > Remove completed work sets cleanup. S saves marked HOLD hosts.
                         Manual updates default to skip. Force tries silent installation and respects license settings.
-                        i installs. Shift+I reboots if required by default. B reboots pending hosts only.
+                        Shift+F5 allows reboot if required by default. B reboots pending hosts only.
                         Y confirms, Esc cancels.
                         Tree installs all scanned updates on marked hosts only.
                         Update review installs marked updates or the highlighted one.
-                        f forces the selection once. Shift+F follows the Shift+I restart policy.
+                        f forces the selection once. Shift+F follows the Shift+F5 restart policy.
                         L approves licenses for the selection if needed. Y starts the install.
           --review      Wait for A (assess), P (deploy) or S (scan). Redirected output prints the plan.
-                        Enter shows scanned updates. Esc returns to the tree. M manages a remote host.
+                        Enter shows scanned updates. Esc returns to the tree. F4 manages a remote host.
           --online      Request public Windows Update for this run.
           --restart-timeout MIN   Restart verification limit (default 45 minutes).
           --retry-interval SEC    Poll and reconnect interval (default 10 seconds).
@@ -115,6 +122,7 @@ internal sealed partial class Options
           --local       Include this PC when scanning remote targets.
           --scan        Start immediately, print results once and exit.
           --host NAME   Select a host token or domain DNS name. Repeatable.
+                        Set address=IPv4 or management=agent in [host:NAME] for RDA-only access.
           --config FILE Use this inventory. Explicit --host options limit the selected targets.
                         [domain:example.test] loads AD computers in dn or the whole domain.
           --credentials [--config FILE]  Manage credentials and check config references without contacting AD.
@@ -301,6 +309,7 @@ internal sealed partial class Options
         o.RestrictedHosts = names.Count > 0;
         await o.Module.LoadInventoryAsync(o, o.Sections, names.ToArray(), local, ct);
         if (o.Targets.Count == 0) throw new InvalidOperationException("No computers in this inventory.");
+        o.RememberConfiguration();
         return o;
     }
 

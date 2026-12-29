@@ -5,6 +5,7 @@ internal static class MenuTests
 {
     internal static void Run(Options options, Action<bool, string> check)
     {
+        FilterTests.Run(options, check);
         static ConsoleKeyInfo? Choose(CommanderMenu menu, int tabs, int down)
         {
             for (int i = 0; i < tabs; i++) menu.Input(new('\0', ConsoleKey.RightArrow, false, false, false));
@@ -12,10 +13,10 @@ internal static class MenuTests
             return menu.Input(new('\r', ConsoleKey.Enter, false, false, false));
         }
         check(Choose(new(options, MenuView.Tree), 0, 3)?.Key == ConsoleKey.X &&
-            Choose(new(options, MenuView.Tree), 0, 5)?.Key == ConsoleKey.H, "Hosts menu removal and H information");
-        check(Choose(new(options, MenuView.Tree), 1, 1) is { Key: ConsoleKey.I, Modifiers: 0 } &&
-            Choose(new(options, MenuView.Updates), 0, 2) is { Key: ConsoleKey.I, Modifiers: ConsoleModifiers.Shift },
-            "Updates menu distinguishes i from Shift+I");
+            Choose(new(options, MenuView.Tree), 0, 5)?.Key == ConsoleKey.F3, "Hosts menu removal and F3 information");
+        check(Choose(new(options, MenuView.Tree), 1, 1) is { Key: ConsoleKey.F5, Modifiers: 0 } &&
+            Choose(new(options, MenuView.Updates), 0, 2) is { Key: ConsoleKey.F5, Modifiers: ConsoleModifiers.Shift },
+            "Updates menu distinguishes F5 from Shift+F5");
         var plans = new CommanderMenu(options, MenuView.Tree);
         var rdaOptions = new Options();
         var rda = new CommanderMenu(rdaOptions, MenuView.Tree);
@@ -79,10 +80,20 @@ internal static class MenuTests
             "queue shortcuts ignore modifiers and leave F9, F10 and F11 alone");
         check(Choose(new(options, MenuView.Tree, false), 0, 1)?.Key == ConsoleKey.A &&
             Choose(new(options, MenuView.Tree, false), 1, 0)?.Key == ConsoleKey.S &&
-            Choose(new(options, MenuView.Tree, false), 1, 1)?.Key == ConsoleKey.I &&
+            Choose(new(options, MenuView.Tree, false), 1, 1)?.Key == ConsoleKey.F5 &&
             Choose(new(options, MenuView.Tree, false), 0, 2)?.Key == ConsoleKey.P,
             "F9 accepts independent host jobs during active work");
 
+        check(Options.SaveShortcut(new('\0', ConsoleKey.F9, true, false, false)) &&
+            !Options.SaveShortcut(new('\0', ConsoleKey.F9, false, false, false)) &&
+            !Options.SaveShortcut(new('\0', ConsoleKey.F9, true, true, false)), "only Shift+F9 shortcuts config save");
+        check(new MenuOrigin(5, 6).Child(100, 30) == new MenuOrigin(9, 7) &&
+            new MenuOrigin(30, 20).Child(40, 10) == new MenuOrigin(8, 7), "submenu offsets stay inside console");
+        CredentialInfo[] accounts = [new("host", CredentialKind.Windows, "domain-user", 0),
+            new("mail", CredentialKind.Smtp, "sender", 0), new("ssh", CredentialKind.SshPassword, "user", 0)];
+        check(CredentialManager.Choices(accounts, CredentialKind.Windows) is [{ Name: "host" }] &&
+            CredentialManager.Choices(accounts, CredentialKind.Smtp) is [{ Name: "mail" }] &&
+            CredentialManager.Choices([], CredentialKind.Smtp).Length == 0, "picker separates SMTP and Windows accounts");
         var hosts = new[] { new Target("a.invalid", "a.invalid", false, []),
             new Target("b.invalid", "b.invalid", false, []), options.Targets.Single() };
         var review = new ReviewSelection(hosts);
@@ -94,6 +105,10 @@ internal static class MenuTests
             review.Toggle(i);
         }
         var draft = InstallPlan.MarkedHosts(review, true);
+        var available = new CommanderMenu(options, MenuView.Tree).Available();
+        check(available.All(i => i.Key is not (ConsoleKey.H or ConsoleKey.Q or ConsoleKey.I or ConsoleKey.M)) &&
+            available.Any(i => i.Key == ConsoleKey.F4) && available.Any(i => i.Key == ConsoleKey.B) &&
+            available.Any(i => i.Key == ConsoleKey.F3), "F3/F4 replace H/M, B remains and retired installation keys are absent");
         var empty = new ReviewSelection(hosts);
         var parked = new PlanQueue(InstallPlan.EmptyDraft(), null);
         var library = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "plans.dat");
@@ -138,19 +153,19 @@ internal static class MenuTests
             Directory.Delete(Path.GetDirectoryName(library)!);
         }
         check(freshMenu.Available().All(i => !i.Reports && i.Key is not (ConsoleKey.D1 or ConsoleKey.D2 or
-            ConsoleKey.Add or ConsoleKey.Subtract or ConsoleKey.Multiply or ConsoleKey.Insert or ConsoleKey.Spacebar or
-            ConsoleKey.Q or ConsoleKey.F9) && !i.Plan.Exact()), "F2 omits selection, reports, settings, quit and unscanned revisions");
+            ConsoleKey.Add or ConsoleKey.Subtract or ConsoleKey.Multiply or ConsoleKey.Spacebar or
+            ConsoleKey.F10 or ConsoleKey.F9) && !i.Plan.Exact()), "F2 omits selection, reports, settings, quit and unscanned revisions");
         check(Offers(freshMenu, ConsoleKey.S) && Offers(freshMenu, ConsoleKey.P) && !Offers(freshMenu, ConsoleKey.I) &&
             Offers(freshMenu, ConsoleKey.F5, true) && Offers(freshMenu, ConsoleKey.F6),
             "fresh scan jobs available before a successful scan");
         var busyMenu = Open(empty, activeRows: [Row.Queued(hosts[0])]);
-        check(!Offers(busyMenu, ConsoleKey.S) && !Offers(busyMenu, ConsoleKey.F6) && !Offers(busyMenu, ConsoleKey.M) &&
+        check(!Offers(busyMenu, ConsoleKey.S) && !Offers(busyMenu, ConsoleKey.F6) && !Offers(busyMenu, ConsoleKey.F4) &&
             !Offers(busyMenu, ConsoleKey.F9) && Offers(busyMenu, ConsoleKey.F8), "busy host filters F2 and locks options");
         var otherMenu = Open(empty, activeRows: [Row.Queued(hosts[1])], paused: true);
         check(Offers(otherMenu, ConsoleKey.S) && Offers(otherMenu, ConsoleKey.F5) &&
             otherMenu.Available().Any(i => i.Key == ConsoleKey.F8 && i.Label.Contains("Resume")),
             "independent work is available while another host waits and paused state says Resume");
-        check(!Offers(Open(empty, focus: 2), ConsoleKey.X) && !Offers(Open(empty, focus: 2), ConsoleKey.M) &&
+        check(!Offers(Open(empty, focus: 2), ConsoleKey.X) && !Offers(Open(empty, focus: 2), ConsoleKey.F4) &&
             !Offers(new CommanderMenu(options, MenuView.Host, context: CommandContext.Host(hosts[0])), ConsoleKey.K),
             "host context blocks local management and missing credential references");
         var restoreMenu = Open(empty, deferred: true);
@@ -171,15 +186,15 @@ internal static class MenuTests
             exactGroup.Choices.SelectMany(c => c.Ids).SequenceEqual(draft.Choices.SelectMany(c => c.Ids)) &&
             freshGroup.Choices.Count == 3 && freshGroup.Choices.All(c => c.NeedsScan && c.Patches.Length == 0),
             "tree can queue all exact revisions across hosts or schedule fresh scans");
-        check(Offers(Open(empty), ConsoleKey.I) && !Offers(Open(empty), ConsoleKey.B) &&
+        check(Offers(Open(empty), ConsoleKey.F3) && !Offers(Open(empty), ConsoleKey.B) &&
             !Offers(Open(empty, new UpdateReview(doneRow)), ConsoleKey.F), "normal scan enables install only");
         var needsBoot = doneRow with { Result = doneRow.Result! with { RebootRequired = true } };
         check(Offers(Open(empty, new UpdateReview(needsBoot)), ConsoleKey.B) &&
-            !Offers(Open(empty, new UpdateReview(needsBoot)), ConsoleKey.I), "pending reboot disables install in review");
+            !Open(empty, new UpdateReview(needsBoot)).Available().Any(i => i.Plan == PlanCommand.AddUpdates), "pending reboot disables install in review");
         var guarded = doneRow with { Result = doneRow.Result! with {
             Updates = [doneRow.Result.Updates[0] with { Reoffered = true }] } };
         var guardedMenu = Open(empty, new UpdateReview(guarded));
-        check(Offers(guardedMenu, ConsoleKey.R) && !Offers(guardedMenu, ConsoleKey.I) &&
+        check(Offers(guardedMenu, ConsoleKey.R) && Offers(guardedMenu, ConsoleKey.F3) &&
             !guardedMenu.Available().Any(i => i.Plan == PlanCommand.AddUpdates), "held revision offers release without scheduling an install");
         var manualRow = doneRow with { Result = doneRow.Result! with {
             Updates = [doneRow.Result.Updates[0] with { MayPrompt = true }] } };
@@ -187,14 +202,24 @@ internal static class MenuTests
             "F2 offers Shift+F for a MANUAL revision");
         parked.Append(InstallPlan.Ordered("Queue", [options.Targets.Single()], options.Route, false));
         var editor = new PlanQueue(null, null, () => [], jobs: [], pool: new(options));
+        var emptyHold = new PlanQueue(InstallPlan.EmptyDraft(), null);
+        check(editor.ActionsFor(emptyHold, emptyHold, [], options, empty, true).Any(a => a.Key == ConsoleKey.Insert) &&
+            emptyHold.Candidates(options, [Row.Queued(hosts[2])]).Length == 0, "Insert offers idle hosts in the empty queue");
+        emptyHold.AddToHold(hosts[2], options, []);
+        check(emptyHold.Snapshot().Hosts is [{ Restart: false, Updates: null }] &&
+            emptyHold.Candidates(options, []).Length == 0, "Insert adds once to HOLD without reboot or exact packages");
         var choices = editor.ActionsFor(parked, parked, [], options, empty, true);
+        check(choices.Any(i => i.Plan == PlanCommand.StartMarkedHold && i.Hint == "" && i.Label.Contains("marked")) &&
+            choices.Any(i => i.Plan == PlanCommand.StartAllHold && i.Hint == "" && i.Label.Contains("all")) &&
+            choices.Any(i => i.Key == ConsoleKey.F3) && choices.All(i => i.Key is not (ConsoleKey.G or ConsoleKey.I)),
+            "F2 starts all or marked HOLD hosts without G or Shift+G shortcuts");
         check(choices.Any(i => i.Key == ConsoleKey.F2 && i.Hint == "[OFF]") &&
-            choices.Any(i => i.Key == ConsoleKey.G) && choices.Any(i => i.Key == ConsoleKey.R) &&
+            choices.Any(i => i.Key == ConsoleKey.R) &&
             choices.All(i => i.Key is not (ConsoleKey.Add or ConsoleKey.Subtract or ConsoleKey.Insert or
                 ConsoleKey.Spacebar or ConsoleKey.Multiply)) && !parked.RemoveCompleted,
             "opening F2 previews cleanup and available HOLD actions without changing settings");
         var liveActions = editor.ActionsFor(parked, parked, [Row.Queued(hosts[0])], options, empty, true);
-        check(liveActions.All(i => i.Key is not (ConsoleKey.G or ConsoleKey.I)) && liveActions.Any(i => i.Key == ConsoleKey.Tab),
+        check(liveActions.All(i => i.Plan is not (PlanCommand.StartAllHold or PlanCommand.StartMarkedHold)) && liveActions.Any(i => i.Key == ConsoleKey.Tab),
             "F2 can promote one HOLD host during other work and hides idle-only commands");
         var add = new CommanderMenu(options, MenuView.Updates);
         var exact = new CommanderMenu(options, MenuView.Tree);
@@ -256,7 +281,7 @@ internal static class MenuTests
             !once.Input(ConsoleKey.Y) && !once.Closed && !once.Input(ConsoleKey.L) && once.Choices[0].Route.AcceptEula &&
             !once.Input(ConsoleKey.Escape) && !once.Input(ConsoleKey.Y),
             "F overrides abort only for the highlighted revision, requires separate license permission and supports cancellation");
-        var next = onceReview.Input(ConsoleKey.I, true)!.WithPolicies(onceOptions);
+        var next = onceReview.SelectionForQueue(highlighted: true)!.WithPolicies(onceOptions);
         check(next.Choices.Single().Ids.SequenceEqual([b.Identity!]) && next.Choices[0].Route == onceOptions.Route &&
             onceOptions.Route is { AbortInteractive: true, ForceInteractive: false, AcceptEula: false } &&
             onceReview.SelectionForQueue() == null &&
@@ -266,7 +291,7 @@ internal static class MenuTests
         var third = driver with { Title = "Third", Identity = new(Guid.NewGuid(), 3), NeedsEula = true };
         var multiple = new UpdateReview(row with { Result = row.Result! with { Updates = [driver, third, a] } });
         multiple.Input(ConsoleKey.Spacebar, true);
-        multiple.Input(ConsoleKey.Insert, true);
+        multiple.Input(ConsoleKey.Spacebar, true);
         var selectedForce = multiple.Input(ConsoleKey.F, true, true, onceOptions.Route)!.WithPolicies(onceOptions);
         check(selectedForce.Restart && !selectedForce.AlwaysRestart && selectedForce.Choices.Single() is
             { Restart: true, Cycle: null, Route: { ForceInteractive: true, AbortInteractive: false } } &&
@@ -279,7 +304,7 @@ internal static class MenuTests
         check(!mixed.Restart && mixed.Choices.Single().Cycle == null && mixed.Choices[0].Patches.SequenceEqual([driver, third, a]) &&
             !mixed.Input(ConsoleKey.L) && a.Label(mixed.Choices[0].Route) == "" && !mixed.Input(ConsoleKey.Escape) &&
             multiple.SelectionForQueue()!.Choices.Single().Patches.SequenceEqual([driver, third, a]) &&
-            multiple.Input(ConsoleKey.I, true)!.WithPolicies(onceOptions).Choices.Single().Route == onceOptions.Route,
+            multiple.SelectionForQueue(highlighted: true)!.WithPolicies(onceOptions).Choices.Single().Route == onceOptions.Route,
             "mixed force selection preserves ordinary updates, global policy and marks after cancellation");
         onceOptions.Edit("restart_policy", "");
         var always = multiple.Input(ConsoleKey.F, true, true, onceOptions.Route)!.WithPolicies(onceOptions);
@@ -306,7 +331,7 @@ internal static class MenuTests
             "force respects availability, HOLD, known unsupported installers and pending restarts");
         check(detail.SelectionForQueue() == null && detail.SelectionForQueue(true, true)!.Choices.Single().Ids.Single() == a.Identity,
             "queue selection can fall back to the highlighted revision");
-        detail.Input(ConsoleKey.Insert, true);
+        detail.Input(ConsoleKey.Spacebar, true);
         staged.Append(detail.SelectionForQueue()!);
         staged.Append(detail.SelectionForQueue()!);
         check(staged.PackageCount == 1 && staged.Review(true).Choices.Single().Ids.Single() == a.Identity,
@@ -343,7 +368,7 @@ internal static class MenuTests
             bulkDraft.Included().SequenceEqual([hosts[1], hosts[0], hosts[2]]) &&
             !bulkDraft.Toggle(ConsoleKey.Add) && bulkDraft.HandleOrderKey(plus) && bulkDraft.Included().SequenceEqual(hosts),
             "keypad minus moves down and plus moves up without changing draft membership");
-        check(bulkDraft.Toggle(ConsoleKey.Insert) && bulkDraft.HandleOrderKey(plus) &&
+        check(!bulkDraft.Toggle(ConsoleKey.Insert) && bulkDraft.Toggle(ConsoleKey.Spacebar) && bulkDraft.HandleOrderKey(plus) &&
             bulkDraft.Included().SequenceEqual([hosts[1], hosts[2]]) &&
             bulkDraft.Toggle(ConsoleKey.Multiply) && bulkDraft.Included().SequenceEqual([hosts[0]]) &&
             bulkDraft.HandleOrderKey(new('-', ConsoleKey.OemMinus, false, false, false)) &&
@@ -358,9 +383,11 @@ internal static class MenuTests
         check(SelectionKeys.Hint(79, "Open").Length <= 79 && SelectionKeys.Hint(96, "Toggle").Length < 96,
             "queue shortcuts fit compact and wide selection footers");
         var pausedView = new QueueStatus(2, 4, 5, 3, 1, 2, 0, true);
-        var hint = SelectionKeys.Hint(79, "Toggle", pausedView);
-        check(hint.Length <= 79 && hint.Contains("F1 Help") && hint.Contains("F8 Resume") && hint.Contains("*Invert"),
-            "compact update footer offers help, resume and mark controls");
+        var hint = SelectionKeys.Hint(79, "Toggle");
+        var bar = CommandBar.ForDashboard(review, 0, null, pausedView, true, true, true);
+        check(hint.Length <= 79 && !hint.Contains("F1") && hint.Contains("*Invert") &&
+            bar.Keys(false)[7] == ("Resume", true) && bar.Keys(true)[4] == ("Job+R", true) &&
+            bar.Keys(true)[8] == ("Save", true), "navigation and shifted command legends are separate");
         check(pausedView.Summary(79).Contains("Workers 2/4   JOB 5   HOLD 3   Waiting for reboot 2") &&
             new[] { 40, 60, 79, 119 }.All(w => pausedView.Summary(w).Length <= w),
             "queue summary fits narrow, standard and wide consoles");
@@ -369,11 +396,11 @@ internal static class MenuTests
             WorkflowHelp.Lines(HelpPage.Queue, pausedView, true).Any(l => l.Contains("Always restart")),
             "F1 explains the active view, queue state and configured restart policy");
         var edit = new PlanQueue(draft, null);
-        check(edit.Toggle(ConsoleKey.Insert) && edit.Toggle(ConsoleKey.Spacebar) && edit.Included().SequenceEqual([hosts[2]]) &&
+        check(edit.Toggle(ConsoleKey.Spacebar) && edit.Toggle(ConsoleKey.Spacebar) && edit.Included().SequenceEqual([hosts[2]]) &&
             edit.Move(-1) == false && edit.Delete() && edit.Included().Length == 0 &&
-            edit.Toggle(ConsoleKey.Insert) && edit.Included().SequenceEqual([hosts[1]]) &&
+            edit.Toggle(ConsoleKey.Spacebar) && edit.Included().SequenceEqual([hosts[1]]) &&
             edit.Review(false).Choices.Single().Ids.Single().Revision == 1,
-            "draft Insert and Space advance, Delete clamps at end and preserves revision identity");
+            "draft Space advances, Delete clamps at end and preserves revision identity");
         check(edit.Delete() && edit.Delete() && !edit.Delete() && !edit.Toggle(ConsoleKey.Insert) &&
             !edit.Move(1) && draft.Choices.Count == 3 && review.Count == 3,
             "empty draft cannot dispatch or modify the original plan or tree marks");

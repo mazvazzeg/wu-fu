@@ -14,7 +14,7 @@ internal static class ConsoleForm
     }
 
     internal static async Task<string?> Field(string title, string label, string hint, string value, int max, CancellationToken ct,
-        string section = "credentials")
+        string section = "credentials", bool allowEmpty = false)
     {
         Console.CursorVisible = true;
         bool replace = true;
@@ -49,7 +49,7 @@ internal static class ConsoleForm
                 if (key.Key == ConsoleKey.U && key.Modifiers.HasFlag(ConsoleModifiers.Control))
                 { value = ""; overflow = false; continue; }
                 if (overflow) continue;
-                if (key.Key == ConsoleKey.Enter && value.Trim().Length != 0) return value.Trim();
+                if (key.Key == ConsoleKey.Enter && (allowEmpty || value.Trim().Length != 0)) return value.Trim();
                 else if (key.Key == ConsoleKey.Backspace) value = value.Length > 0 ? value[..^1] : "";
                 else if (!char.IsControl(key.KeyChar))
                 {
@@ -61,6 +61,19 @@ internal static class ConsoleForm
             }
         }
         finally { Console.CursorVisible = false; }
+    }
+
+    internal static async Task Information(string title, string text, Action background, CancellationToken ct)
+    {
+        ConsoleKey close;
+        do
+        {
+            close = (await Read(() =>
+            {
+                background();
+                Prompt.Box(title, text, "F3 / I / Esc Back");
+            }, ct)).Key;
+        } while (close is not (ConsoleKey.Escape or ConsoleKey.F3 or ConsoleKey.I or ConsoleKey.Enter));
     }
 
     internal static async Task<ConsoleKeyInfo> Read(Action draw, CancellationToken ct)

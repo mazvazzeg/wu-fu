@@ -115,7 +115,13 @@ internal static class HistoryTests
             check(!options.Mail.StartTls, "Email settings toggles STARTTLS");
             Key(ConsoleKey.Enter);
             Key(ConsoleKey.DownArrow);
-            Field("mailtest");
+            Key(ConsoleKey.Enter);
+            check(email.PickingSmtp && !email.Closed, "SMTP credential opens picker inside Email settings");
+            email.FinishSmtp("mailtest");
+            Key(ConsoleKey.RightArrow);
+            check(email.PickingSmtp, "right arrow reopens the SMTP picker on the same row");
+            email.FinishSmtp(null);
+            check(!email.PickingSmtp && options.Mail.Credential == "mailtest", "cancelling picker preserves SMTP reference");
             Key(ConsoleKey.DownArrow);
             Field("source@example.invalid");
             Key(ConsoleKey.DownArrow);

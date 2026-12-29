@@ -137,6 +137,9 @@ $enrollment = {
             if ($wasRunning -and $r.Action -ne 'Upgrade') { Stop-WuFuService }
             if ($replace) {
                 $config = [pscustomobject]@{ Owner=$r.Owner; Agent=(Get-WuFuPin $newKey); Port=$r.Port; Address=$r.Address }
+                if ($r.Local -and $r.PrivateFirewall) {
+                    $config | Add-Member -NotePropertyName PrivateFirewall -NotePropertyValue $true
+                }
             } else {
                 $config = $old
                 if ($newKey) { $config.Agent = Get-WuFuPin $newKey }
@@ -149,7 +152,8 @@ $enrollment = {
             }
             if (!$firewall -or $replace) {
                 if ($firewall) { Remove-NetFirewallRule -Name $name }
-                $rule = New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile Domain -Protocol TCP -LocalPort $r.Port -RemoteAddress $r.Address -Program $exe
+                $ruleProfile = if ($config.PrivateFirewall) { 'Private' } else { 'Domain' }
+                $rule = New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile $ruleProfile -Protocol TCP -LocalPort $r.Port -RemoteAddress $r.Address -Program $exe
             }
             Start-Service -Name $name
             return $config.Agent
@@ -159,7 +163,8 @@ $enrollment = {
             if ($created) { & "$env:SystemRoot\System32\sc.exe" delete $name | Out-Null }
             if ($rule) { Remove-NetFirewallRule -Name $name }
             if ($firewall -and $replace -and $old) {
-                New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile Domain -Protocol TCP -LocalPort $old.Port -RemoteAddress $old.Address -Program $exe | Out-Null
+                $ruleProfile = if ($old.PrivateFirewall) { 'Private' } else { 'Domain' }
+                New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile $ruleProfile -Protocol TCP -LocalPort $old.Port -RemoteAddress $old.Address -Program $exe | Out-Null
             }
             if ($hadExe) { Copy-Item -LiteralPath "$stage\previous.exe" -Destination $exe -Force }
             else { Remove-Item -LiteralPath $exe -Force }

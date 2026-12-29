@@ -123,6 +123,32 @@ internal sealed partial class PlanQueue
         package = -1;
     }
 
+    internal Target[] Candidates(Options options, Row[] snapshot) =>
+        WorkPool.IdleTargets(options.Targets.Where(t => t.SkipReason == null && !Contains(t)), snapshot)
+            .OrderBy(t => t.Label, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    internal void AddToHold(Target target, Options options, Row[] snapshot)
+    {
+        if (!Candidates(options, snapshot).Contains(target))
+            throw new InvalidOperationException("Host unavailable or already queued.");
+        Append(InstallPlan.Ordered("Queue", [target], options.Route, restart: false));
+        index = order.FindIndex(i => Choice(i)!.Row.Host == target);
+    }
+
+    internal async Task<NamedPlan?> SaveNamed(Options options, ReviewSelection review, PlanPicker picker,
+        Action saveHold, CancellationToken ct)
+    {
+        inventory = options.Targets;
+        ValidateScans(review);
+        var saved = await picker.SaveAsync(Snapshot(), original, binding, ct);
+        if (saved == null) return null;
+        original = saved.Name;
+        binding = saved.Binding;
+        removeCompleted = saved.Prune;
+        saveHold();
+        return saved;
+    }
+
     internal List<MenuItem> ActionsFor(PlanQueue owner, PlanQueue hold, Row[] snapshot,
         Options options, ReviewSelection review, bool canSubmit)
     {
@@ -152,7 +178,7 @@ internal sealed partial class PlanQueue
             if (!host) actions.Add(new("Revision details", ConsoleKey.Enter));
             else if (owner.Patches(i).Length > 0)
                 actions.Add(new(owner.folded.Contains(i) ? "Expand updates" : "Collapse updates", ConsoleKey.Enter));
-            actions.Add(new("Host version", ConsoleKey.H));
+            actions.Add(new(host ? "Host information" : "Update information", ConsoleKey.F3));
             if (held && Ready(single: true))
                 actions.Add(new(host ? "Move host to JOB now" : "Move update to JOB now", ConsoleKey.Tab));
             bool editable = !held && Editable(i, row, !host);
@@ -173,8 +199,11 @@ internal sealed partial class PlanQueue
         }
         if (hold.HostCount > 0)
         {
-            if (!busy && Ready(all: true)) actions.Add(new("Start all HOLD hosts...", ConsoleKey.G));
-            if (!busy && Ready()) actions.Add(new("Start marked HOLD hosts...", ConsoleKey.I));
+            if (!busy && MarkedCount + hold.MarkedCount == 0)
+            {
+                if (Ready(all: true)) actions.Add(new("Start all HOLD hosts...", 0, Plan: PlanCommand.StartAllHold, Shortcut: ""));
+                if (Ready()) actions.Add(new("Start marked HOLD hosts...", 0, Plan: PlanCommand.StartMarkedHold, Shortcut: ""));
+            }
             if (hold.order.Any(i => !hold.excluded.Contains(i)))
             {
                 try
@@ -188,10 +217,12 @@ internal sealed partial class PlanQueue
             actions.Add(new("Remove completed work from saved plan", ConsoleKey.F2,
                 Shortcut: hold.RemoveCompleted ? "[ON]" : "[OFF]"));
         }
+        if (hold.Candidates(options, snapshot).Length != 0)
+            actions.Add(new("Add host to HOLD...", ConsoleKey.Insert));
         actions.Add(new(pool!.Paused ? "Resume queue" : "Pause queue", ConsoleKey.F8));
         if (MarkedCount + hold.MarkedCount is > 0 and var count)
         {
-            actions.RemoveAll(a => a.Key is ConsoleKey.Tab or ConsoleKey.Delete or ConsoleKey.G or ConsoleKey.I);
+            actions.RemoveAll(a => a.Key is ConsoleKey.Tab or ConsoleKey.Delete);
             foreach (bool move in new[] { true, false })
             {
                 try
@@ -265,15 +296,33 @@ internal sealed partial class PlanQueue
                     }
                     continue;
                 }
+                void Background() => DrawEditor(hold, options, snapshot, rows, current, status);
+                Target? add = null;
+                async Task<bool> PickHost(Func<MenuOrigin>? parent)
+                {
+                    var candidates = hold.Candidates(options, snapshot);
+                    if (candidates.Length == 0) { notice = "No idle hosts to add."; return true; }
+                    var items = candidates.Select(t => new MenuItem(t.Label, 0, Shortcut: "")).ToArray();
+                    var pick = await ActionMenu.PickRowAsync("ADD TO HOLD   Scan first, no reboot", items, Background, ct, parent: parent);
+                    if (pick == null) return false;
+                    add = candidates[pick.Value.Index];
+                    return true;
+                }
+                if (key == ConsoleKey.Insert) await PickHost(null);
                 if (key == ConsoleKey.F2)
                 {
                     var item = await ActionMenu.PickAsync(owner == hold ? "HOLD" : "JOB",
-                        ActionsFor(owner, hold, snapshot, options, review, canSubmit),
-                        () => DrawEditor(hold, options, snapshot, rows, current, status), ct);
+                        ActionsFor(owner, hold, snapshot, options, review, canSubmit), Background, ct,
+                        (item, parent) => item.Key == ConsoleKey.Insert ? PickHost(parent) : Task.FromResult(true));
                     var latest = live();
                     bool changed = owner == this && HostCount > 0 && !ReferenceEquals(snapshot[order[index]], latest[order[index]]);
                     snapshot = latest;
                     if (item == null) continue;
+                    if (item.Plan is PlanCommand.StartAllHold or PlanCommand.StartMarkedHold)
+                    {
+                        if (snapshot.Any(r => !r.Done)) { notice = "JOB still active. Tab promotes one HOLD host."; continue; }
+                        return hold.Prepare(review, options.Targets, all: item.Plan == PlanCommand.StartAllHold);
+                    }
                     key = item.Key;
                     if (changed && key is ConsoleKey.Tab or ConsoleKey.R or ConsoleKey.Delete or ConsoleKey.Add or ConsoleKey.Subtract)
                     {
@@ -311,6 +360,16 @@ internal sealed partial class PlanQueue
                     notice = "Esc to select hosts or updates, then F5 JOB or F6 HOLD. Shift allows reboot.";
                     continue;
                 }
+                if (key == ConsoleKey.Insert)
+                {
+                    if (add == null) continue;
+                    snapshot = live();
+                    hold.AddToHold(add, options, snapshot);
+                    saveHold();
+                    owner = hold;
+                    notice = $"Added {add.Label} to HOLD. R allows reboot.";
+                    continue;
+                }
                 if (rows.Count == 0) continue;
                 if (key is ConsoleKey.DownArrow or ConsoleKey.UpArrow or ConsoleKey.Home or ConsoleKey.End
                     or ConsoleKey.PageDown or ConsoleKey.PageUp)
@@ -323,7 +382,7 @@ internal sealed partial class PlanQueue
                 }
                 int i = owner.order[owner.index];
                 bool held = owner == hold;
-                if (key is ConsoleKey.Spacebar or ConsoleKey.Insert && owner.package >= 0)
+                if (key == ConsoleKey.Spacebar && owner.package >= 0)
                 {
                     if ((held ? this : hold).MarkedCount > 0)
                         throw new InvalidOperationException("Mark updates in one section at a time. Esc clears marks.");
@@ -352,13 +411,17 @@ internal sealed partial class PlanQueue
                     snapshot = live();
                     notice = $"{(key == ConsoleKey.Tab ? "Moved" : "Removed")} {count} marked update(s).";
                 }
-                else if (MarkedCount + hold.MarkedCount > 0 && key is ConsoleKey.G or ConsoleKey.I)
-                    notice = "Tab moves marked updates. Esc clears marks before starting HOLD hosts.";
                 else if (key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow) owner.Navigate(key);
-                else if (key == ConsoleKey.H)
+                else if (key is ConsoleKey.F3 or ConsoleKey.I)
                 {
                     var host = held ? owner.Choice(i)!.Row.Host : snapshot[i].Host;
-                    notice = host.Label + " | " + host.VersionDetails(held ? owner.Choice(i)!.Row.Version : snapshot[i].Version);
+                    var patch = owner.package >= 0 ? owner.Patches(i)[owner.package] : null;
+                    string text = patch == null ? host.Label + "\n" +
+                        host.VersionDetails(held ? owner.Choice(i)!.Row.Version : snapshot[i].Version) + "\n" + host.RoleDetails :
+                        Dashboard.Detail(patch) + $"\n{patch.Identity?.Id:D} rev {patch.Identity?.Revision}";
+                    await ConsoleForm.Information(patch == null ? "HOST INFORMATION" : "UPDATE INFORMATION",
+                        text, Background, ct);
+                    snapshot = live();
                 }
                 else if (key == ConsoleKey.Enter)
                 {
@@ -379,22 +442,8 @@ internal sealed partial class PlanQueue
                 }
                 else if (key == ConsoleKey.S && hold.HostCount > 0)
                 {
-                    hold.inventory = options.Targets;
-                    hold.ValidateScans(review);
-                    if (await picker.SaveAsync(hold.Snapshot(), hold.original, hold.binding, ct) is { } savedPlan)
-                    {
-                        hold.original = savedPlan.Name;
-                        hold.binding = savedPlan.Binding;
-                        hold.removeCompleted = savedPlan.Prune;
-                        saveHold();
+                    if (await hold.SaveNamed(options, review, picker, saveHold, ct) is { } savedPlan)
                         notice = "Saved HOLD as " + savedPlan.Name;
-                    }
-                }
-                else if (key is ConsoleKey.G or ConsoleKey.I)
-                {
-                    if (hold.HostCount == 0) notice = "No HOLD items.";
-                    else if (snapshot.Any(r => !r.Done)) notice = "JOB still active. Tab promotes one HOLD host.";
-                    else return hold.Prepare(review, options.Targets, all: key == ConsoleKey.G);
                 }
                 else if (key == ConsoleKey.Delete)
                 {
@@ -528,34 +577,29 @@ internal sealed partial class PlanQueue
         }
         while (y < height - 4) Line("");
         Line(Prompt.Rule(width), ConsoleColor.DarkCyan);
-        string rowHint = " Esc to mark hosts or updates, then F5 JOB or F6 HOLD. Shift allows reboot.";
+        int count = MarkedCount + hold.MarkedCount;
+        string rowHint = "Insert adds an idle host to HOLD.";
+        string navigation = "Arrows Move  Home/End  PgUp/PgDn  Esc Back";
         if (current >= 0)
         {
             var (owner, position, item) = rows[current];
             int i = owner.order[position];
-            rowHint = owner == hold
-                ? item >= 0 ? " Space/Ins Mark   Tab To JOB now   +/- Move   Del Remove   Enter Details"
-                    : " Tab To JOB now   R Reboot permission   +/- Move   Del Remove   Enter Fold"
-                : item >= 0 ? Editable(i, snapshot[i], true)
-                    ? " Space/Ins Mark   Tab To HOLD   Del Remove update   Enter Details   Left Host"
-                    : " Enter Details   Left Host   Only waiting exact updates are editable."
-                : snapshot[i].Done ? " Finished. Completed rows are excluded from the JOB count."
-                : !snapshot[i].CanRemove ? " In progress. F8 controls future dispatch. This step can finish."
-                : snapshot[i].Result != null ? " Waiting for reboot   +/- Priority   Del Skip restart   Enter Fold"
-                : jobs![i].Plan is { PendingOnly: false, Recovering: false }
-                    ? " Tab To HOLD   R Reboot permission   +/- Move   Del Remove   Enter Fold"
-                    : jobs[i].Plan == null ? " Waiting   +/- Move   Del Remove" : " Waiting   Del Remove   Enter Fold";
+            bool held = owner == hold;
+            bool editable = held || snapshot[i].CanRemove;
+            rowHint = count > 0 ? $"{count} marked in {(MarkedCount > 0 ? "JOB" : "HOLD")}   Tab Move   Del Remove   Esc Clear marks" :
+                held ? (queue.Jobs == 0 ? "F2 Start HOLD   " : "") + "S Save   Tab To JOB   Del Remove" :
+                snapshot[i].Done ? "Finished. Completed rows are excluded from the JOB count." :
+                !editable ? "In progress. Pausing dispatch lets active steps finish." :
+                snapshot[i].Result != null ? "Waiting for reboot. Del skips this restart." :
+                item >= 0 || jobs![i].Plan is { PendingOnly: false, Recovering: false } ? "Tab To HOLD   Del Remove" : "Del Remove waiting task";
+            string mark = item >= 0 || held ? "Space Mark  " : "";
+            string order = editable ? "+/- Move  " : "";
+            navigation = $"Arrows  Home/End  {mark}{order}Enter {(item >= 0 ? "Details" : "Fold")}  Esc Back";
+            if (item < 0 && editable && count == 0 && (held || jobs![i].Plan is { PendingOnly: false, Recovering: false }))
+                rowHint += "   R Reboot";
         }
-        if (MarkedCount + hold.MarkedCount > 0) rowHint = " Space/Ins Toggle update   Arrows Move   Enter Details";
-        Line(notice ?? rowHint,
-            notice == null ? ConsoleColor.Cyan : ConsoleColor.Yellow);
-        Line(MarkedCount + hold.MarkedCount is > 0 and var count
-            ? $" {count} marked in {(MarkedCount > 0 ? "JOB" : "HOLD")}   Tab To {(MarkedCount > 0 ? "HOLD" : "JOB now")}   Del Remove marked   Esc Clear marks"
-            : hold.HostCount == 0 ? " Esc to add more work from the tree or update review." :
-            (queue.Jobs == 0 ? " G Start all HOLD   i Start marked   " : " ") +
-            "S Save marked   Space/Ins Mark   * Invert", ConsoleColor.White, true);
-        string back = MarkedCount + hold.MarkedCount > 0 ? "F7 Back" : "Esc Back";
-        Line($" F1 Help  F2 Actions  {queue.DispatchKey}  H Version  Arrows Move  Home/End  {back}");
-        Console.ResetColor();
+        Line(" " + (notice ?? rowHint), notice == null ? ConsoleColor.Cyan : ConsoleColor.Yellow);
+        Line(" " + navigation, ConsoleColor.White);
+        new CommandBar(true, true, current >= 0, false, false, false, true, true, false, false, queue, true).Draw();
     }
 }

@@ -42,11 +42,13 @@ internal static class HostMenu
                 Console.Write(text.Length > width ? text[..width] : text.PadRight(width));
             }
             Line($" {Build.Banner}   |   MANAGE ONE HOST", ConsoleColor.Cyan);
+            options.DrawChangeMarker();
             Line($" {host.Label}", ConsoleColor.White);
             Line(" " + host.VersionDetails(), ConsoleColor.Cyan);
             Line($" Role    {host.RoleName}", ConsoleColor.Cyan);
-            Line($" Admin   Kerberos  {host.Address}     Agent   mutual TLS :{options.Port}");
-            Line(" Account " + (host.CredentialTarget ?? "Current Windows user"));
+            Line($" Admin   {options.Module.Describe(host)}  {host.Address}     Agent   mutual TLS :{options.Port}");
+            Line(host.AgentOnly ? $" Reference   {host.Credential ?? "(none)"}   RDA uses certificates only" :
+                " Account " + (host.CredentialTarget ?? "Current Windows user"));
             try
             {
                 Line(" Owner   " + Identity.ControllerPin);
@@ -66,15 +68,17 @@ internal static class HostMenu
                 for (int i = 0; i < text.Length; i += width)
                     lines.Add(text.Substring(i, Math.Min(width, text.Length - i)));
             }
-            int capacity = Math.Max(0, height - y - 3);
+            int capacity = Math.Max(0, height - y - 4);
             scroll = Math.Clamp(scroll, 0, Math.Max(0, lines.Count - capacity));
             foreach (var line in lines.Skip(Math.Max(0, lines.Count - capacity - scroll)).Take(capacity))
                 Line(line);
-            while (y < height - 3) Line("");
+            while (y < height - 4) Line("");
             Line(Prompt.Rule(width), ConsoleColor.DarkCyan);
-            Line(" Cursors Scroll   Home/End First/last line   Esc Back", ConsoleColor.White);
-            Line(confirmation != null ? " Confirm host action" :
-                busy ? " Working...  Ctrl+C Cancel run" : " F2 Actions   F9 Menu   P Deploy   E Enroll   Del Forget agent", ConsoleColor.Cyan);
+            Line(confirmation != null ? " Confirm host action" : busy ? " Working...  Ctrl+C Cancel run" :
+                host.AgentOnly ? " A Assess   E Enroll   Del Forget agent" : " A Assess   P Deploy   E Enroll   Del Forget agent", ConsoleColor.Cyan);
+            Line(" Arrows Scroll   Home/End First/last line   Esc Back", ConsoleColor.White);
+            bool enabled = !busy && confirmation == null;
+            new CommandBar(false, enabled, enabled, false, false, false, false, false, enabled, false).Draw();
             if (confirmation != null)
                 confirmVisible = Prompt.Box(pending == ConsoleKey.X ? "UNINSTALL RDA" : "CONFIRM HOST ACTION",
                     host.Label + "\n" + confirmation.Trim(), "[Y] Confirm    [Esc] Cancel", pending == ConsoleKey.X);
@@ -95,34 +99,18 @@ internal static class HostMenu
             Draw();
             var key = remove ? new ConsoleKeyInfo('x', ConsoleKey.X, false, false, false) : await ReadKey(ct);
             remove = false;
+            if (pending == null && Options.SaveShortcut(key))
+            {
+                messages.Add(await options.ConfirmSaveAsync(ct));
+                continue;
+            }
             if (key.Key is ConsoleKey.F9 or ConsoleKey.F2 && pending == null)
             {
                 var menu = new CommanderMenu(options, MenuView.Host, context: CommandContext.Host(host));
                 var command = await menu.ShowAsync(() => Draw(), ct, key.Key == ConsoleKey.F2);
                 if (menu.OpenCredentials) await CredentialManager.ShowAsync(ct, options);
                 if (menu.OpenController) await PairingManager.Show(options, Changed, ct);
-                if (menu.Save)
-                {
-                    int offset = 0;
-                    ConsoleKey saveKey;
-                    bool fits;
-                    do
-                    {
-                        fits = options.DrawSave(ref offset);
-                        saveKey = (await ReadKey(ct)).Key;
-                        offset = saveKey switch
-                        {
-                            ConsoleKey.Home => 0, ConsoleKey.End => int.MaxValue,
-                            ConsoleKey.UpArrow => offset - 1, ConsoleKey.DownArrow => offset + 1,
-                            ConsoleKey.PageUp => offset - 8, ConsoleKey.PageDown => offset + 8, _ => offset
-                        };
-                    } while (saveKey is not (ConsoleKey.Y or ConsoleKey.Escape));
-                    if (saveKey == ConsoleKey.Y && fits)
-                    {
-                        try { options.SaveSettings(); messages.Add("Saved " + options.SavePath); }
-                        catch (Exception ex) { messages.Add("Save failed. " + ex.Message); }
-                    }
-                }
+                if (menu.Save) messages.Add(await options.ConfirmSaveAsync(ct));
                 if (command == null) continue;
                 key = command.Value;
             }
@@ -142,8 +130,19 @@ internal static class HostMenu
             {
                 if (key.Key == ConsoleKey.Escape) return assessment;
                 if (key.Modifiers.HasFlag(ConsoleModifiers.Control)) continue;
+                if (key.Key is ConsoleKey.F3 or ConsoleKey.I)
+                {
+                    await ConsoleForm.Information("HOST INFORMATION",
+                        $"{host.Label}\n{host.VersionDetails(assessment?.Version)}\n{host.RoleDetails}", () => Draw(), ct);
+                    continue;
+                }
                 if (key.Key == ConsoleKey.Home) { scroll = int.MaxValue; continue; }
                 if (key.Key == ConsoleKey.End) { scroll = 0; continue; }
+                if (host.AgentOnly && key.Key is ConsoleKey.P or ConsoleKey.R or ConsoleKey.X or ConsoleKey.K)
+                {
+                    messages.Add(Remote.ManualService);
+                    continue;
+                }
                 if (key.Key == ConsoleKey.K && host.CredentialTarget == null)
                 {
                     messages.Add("Set credential=NAME for this host to use Credential Manager.");
@@ -199,7 +198,7 @@ internal static class HostMenu
                 }
                 Mode? mode = key.Key switch
                 {
-                    ConsoleKey.H => Mode.Inspect, ConsoleKey.C => Mode.Connect,
+                    ConsoleKey.V => Mode.Inspect, ConsoleKey.C => Mode.Connect,
                     ConsoleKey.P => Mode.Deploy, ConsoleKey.R => Mode.Repair, _ => null
                 };
                 if (mode == null) continue;

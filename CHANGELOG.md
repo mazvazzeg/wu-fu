@@ -1,5 +1,26 @@
 # Release notes
 
+## 0.1.5
+
+- The main screens separate messages, movement and function keys. Hold **Shift** in the tree or update review to see the reboot and save shortcuts.
+- Press **/** to filter by status, name or address. Text searches support wildcards such as `DTSRV01*` and `192.168.1.*`. Filtering preserves marks and OU folds. Hidden marks are excluded from tree commands.
+- **F3** and **I** show information, **F4** manages a host, and **F10** quits. These replace **H**, **M** and **Q**. In Manage host use **V** to inspect the service.
+- **F5** submits JOB work and **F6** stages HOLD work. Hold **Shift** to allow reboot. The tree queues fresh scans, update review queues exact revisions, and **F2** offers both scopes. **B** still requests only pending reboots.
+- In **F7**, use **F2 → Start marked HOLD hosts** or **Start all HOLD hosts**. Both ask for confirmation.
+
+## 0.1.4
+
+- **Insert** adds entries. It replaces **N** in the host tree. **Space** marks and advances. In **F7**, Insert adds an idle host to HOLD with reboot permission off.
+- **Shift+F9** reviews and saves settings. A yellow `*` flags unsaved changes, and quitting offers to save or discard them.
+- Submenus open beside their parent. **Esc** steps back. Windows and SMTP credential pickers support **Insert** to create and **Enter** to assign.
+- In the saved selections and named plans lists, **Insert** saves the current host marks or marked HOLD entries.
+
+## 0.1.3
+
+- [Agent-only management](docs/active-directory.md#custom-hosts-and-agent-only-management) supports standalone Windows hosts by IPv4 or DNS name. Assessment, scans, installs and restarts use the paired RDA directly. Manual installation now offers a Private firewall rule scoped to the controller.
+- In the host tree use **N** to add a host, **C** to assign a Windows credential and **Delete** to remove a custom host. **F9 → Options → Save settings** writes changes to the config.
+- **Inventory change.** Every `[host:NAME]` appears in **Custom hosts**, including entries outside existing groups. Review the expanded inventory before running an unfiltered assessment or scan.
+
 ## 0.1.2
 
 - Added [New-WuFuGPO.ps1](docs/New-WuFuGPO.ps1) to the portable ZIP. [Preview and create](docs/active-directory.md#workstation-gpo-settings) an unlinked workstation GPO for WinRM and controller-scoped firewall access to WinRM and the RDA.

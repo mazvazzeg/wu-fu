@@ -28,6 +28,9 @@ internal sealed class CommandContext
         }
         catch (Exception ex) { context.keys[(ConsoleKey.Delete, false)] = ex.Message; }
         if (host.CredentialTarget == null) context.keys[(ConsoleKey.K, false)] = "Set credential=NAME for this host first.";
+        if (host.AgentOnly)
+            foreach (var key in new[] { ConsoleKey.P, ConsoleKey.X, ConsoleKey.R, ConsoleKey.K })
+                context.keys[(key, false)] = Remote.ManualService;
         return context;
     }
 
@@ -35,13 +38,13 @@ internal sealed class CommandContext
         UpdateReview? updates, PlanQueue hold, QueueStatus status, Row[] rows, string? admission,
         bool recovering, SavedPlan? recovery, string? recoveryError, string libraryPath)
     {
-        var focus = review.Entries[selected];
-        var host = updates?.Host ?? focus.Members[0];
-        bool group = updates == null && focus.IsGroup;
+        var focus = review.Entries.ElementAtOrDefault(selected);
+        var host = updates?.Host ?? focus?.Members[0];
+        bool group = updates == null && focus?.IsGroup != false;
         var context = new CommandContext {
             Paused = status.Paused, SavedQueue = status.Saved,
             Scope = updates?.HostLabel ?? $"Hosts   {review.Count} marked",
-            FocusedHost = updates == null && !group ? host.Label : null
+            FocusedHost = updates == null && !group ? host?.Label : null
         };
         void Block(ConsoleKey key, string? reason, bool shift = false)
         {
@@ -54,8 +57,11 @@ internal sealed class CommandContext
 
         if (updates == null)
         {
-            if (group) context.Selection.Add(new(focus.Collapsed ? "Expand group" : "Collapse group", ConsoleKey.Enter));
-            else if (review.Status(host) is { Done: true, Result: not null })
+            foreach (var edit in new[] { ConsoleKey.Insert, ConsoleKey.Delete, ConsoleKey.C })
+                Block(edit, focus == null ? "Clear the filter first." : CustomHostEditor.Blocked(options, rows.Length > 0, status.Saved || recovery != null ||
+                    recoveryError != null, hold, focus, edit));
+            if (focus != null && group) context.Selection.Add(new(focus.Collapsed ? "Expand group" : "Collapse group", ConsoleKey.Enter));
+            else if (host != null && review.Status(host) is { Done: true, Result: not null })
                 context.Selection.Add(new("Review updates", ConsoleKey.Enter));
             if (review.Count > 0)
                 context.Selection.Add(new("Save selection...", 0, Shortcut: "", Selection: SelectionCommand.Save));
@@ -64,25 +70,29 @@ internal sealed class CommandContext
         }
         else
         {
+            foreach (var edit in new[] { ConsoleKey.Insert, ConsoleKey.Delete, ConsoleKey.C })
+                Block(edit, "Return to the host tree first.");
             if (!updates.HighlightHeld) Block(ConsoleKey.R, "Highlight a held revision to release it.");
         }
         if ((options.Module as IInventoryDiscovery)?.DiscoveryLabel == null)
             Block(ConsoleKey.D, "Discovery is unavailable for this inventory.");
-        if (group) Block(ConsoleKey.H, "Highlight a computer to see its details.");
-        if (group || host.Local || host.SkipReason != null)
-            foreach (var key in new[] { ConsoleKey.M, ConsoleKey.X }) Block(key, "Highlight one eligible remote computer.");
+        if (updates != null && !updates.HasUpdates) Block(ConsoleKey.F3, "No highlighted update.");
+        if (group) Block(ConsoleKey.F3, "Highlight a computer to see its details.");
+        if (host?.AgentOnly == true) Block(ConsoleKey.X, Remote.ManualService);
+        if (group || host == null || host.Local || host.SkipReason != null)
+            foreach (var key in new[] { ConsoleKey.F4, ConsoleKey.X }) Block(key, "Highlight one eligible remote computer.");
         var ready = review.Summary();
         if (ready.Deploy + ready.Upgrade == 0) Block(ConsoleKey.D1, "No assessed hosts need deployment or upgrade.");
         if (ready.Scan == 0) Block(ConsoleKey.D2, "No assessed hosts are ready to scan.");
 
-        Target[] markedHosts = updates == null ? review.ScanTargets() : [host];
+        Target[] markedHosts = updates == null ? review.ScanTargets() : [updates.Host];
         var idle = WorkPool.IdleTargets(markedHosts.Where(t => t.SkipReason == null), rows);
         string? scope = markedHosts.Length == 0 ? "Mark a host or group with Space first." :
             idle.Length == 0 ? "Choose an eligible host that is not busy or queued." : null;
         Block(ConsoleKey.A, admission ?? scope);
         Block(ConsoleKey.S, admission ?? scope);
         Block(ConsoleKey.P, admission ?? scope ?? (options.Module is not IAgentDeployment ? "Deployment unavailable." :
-            idle.All(t => t.Local) ? "Select an idle remote computer." : null));
+            idle.All(t => t.Local || t.AgentOnly) ? "Select a remote computer managed via Kerberos." : null));
 
         if (status.Saved)
         {
@@ -101,7 +111,7 @@ internal sealed class CommandContext
             Plan(PlanCommand.Resume, "Verify the failed installation before discarding recovery.");
         try
         {
-            if (PlanLibrary.Read(libraryPath).Plans.Length == 0) Plan(PlanCommand.Load, "No named plans. Save marked HOLD hosts in F7.");
+            if (PlanLibrary.Read(libraryPath).Plans.Length == 0 && hold.HostCount == 0) Plan(PlanCommand.Load, "No named plans. Save marked HOLD hosts in F7.");
         }
         catch (Exception ex) { Plan(PlanCommand.Load, Dashboard.Clean(ex.Message)); }
 
@@ -125,7 +135,6 @@ internal sealed class CommandContext
         foreach (bool shift in new[] { false, true })
         {
             string? why = Eligibility(install, shift);
-            Block(ConsoleKey.I, why, shift);
             Block(ConsoleKey.F, why ?? (updates?.CanForce == true ? null : "Select a MANUAL update and exclude INTERACTIVE updates."), shift);
         }
         foreach (bool exact in new[] { false, true })

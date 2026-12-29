@@ -16,6 +16,7 @@ internal static class Bootstrap
     public static async Task<string> Run(Target host, Options options, string action, string? owner,
         string? agent, CancellationToken ct)
     {
+        if (host.AgentOnly) throw new InvalidOperationException(Remote.ManualService);
         var start = AgentSetup.PowerShell(action == "Uninstall" ? Removal.Value : Script.Value);
         start.Environment["WF_HOST"] = host.Address;
         start.Environment["WF_CREDREF"] = host.Credential ?? "";

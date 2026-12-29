@@ -91,7 +91,7 @@ internal sealed class PlanPicker(string path)
         return [title, counts + "   " + last];
     }
 
-    internal async Task<NamedPlan?> LoadAsync(CancellationToken ct)
+    internal async Task<NamedPlan?> LoadAsync(CancellationToken ct, Func<Task<NamedPlan?>>? save = null)
     {
         var library = PlanLibrary.Read(path);
         var plans = library.Plans.Select(p => p.WithHistory()).ToArray();
@@ -126,7 +126,7 @@ internal sealed class PlanPicker(string path)
                 if (plans.Length == 0) Line(y++, " No saved plans. F6 adds to HOLD. F7 then S saves it.");
                 while (y < h - 2) Line(y++, "");
                 Line(h - 2, Prompt.Rule(w));
-                Line(h - 1, " Up/Down Move    Enter Load    Del Delete    Esc Back", true);
+                Line(h - 1, (save == null ? "" : " Ins Save marked HOLD  ") + " Enter Load   Del Delete   Esc Back", true);
                 return !delete || Prompt.Box("DELETE NAMED PLAN?", plans[index].Name +
                     "\nThe recovery file is unaffected.", "[Y] Delete   [Esc] Cancel", true);
             }
@@ -144,6 +144,16 @@ internal sealed class PlanPicker(string path)
                 continue;
             }
             if (key.Key == ConsoleKey.Escape) return null;
+            if (key.Key == ConsoleKey.Insert && save != null)
+            {
+                if (await save() is { } saved)
+                {
+                    library = PlanLibrary.Read(path);
+                    plans = library.Plans.Select(p => p.WithHistory()).ToArray();
+                    index = Math.Max(0, Array.FindIndex(plans, p => p.Name == saved.Name));
+                }
+                continue;
+            }
             if (plans.Length == 0) continue;
             switch (key.Key)
             {

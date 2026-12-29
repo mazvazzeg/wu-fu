@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace WuFu.Native;
 
-internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeployment, IAgentRemoval, IUpdateInstaller
+internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeployment, IAgentRemoval, IUpdateInstaller
 {
     private readonly Func<DomainScope, IEnumerable<DomainComputer>> read;
     private readonly Func<string, CancellationToken, Task>? ensure;
@@ -12,7 +12,8 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
     private Target[] staticTargets = [];
     private string[] requestedNames = [];
     private string? directoryCredential;
-    public string? DiscoveryLabel => domains.Count > 0 ? "Refresh AD" : requestedNames.Length == 0 ? "Discover AD" : null;
+    public string? DiscoveryLabel => requestedNames.Length > 0 && staticTargets.Any(t => t.AgentOnly) ? null :
+        domains.Count > 0 ? "Refresh AD" : requestedNames.Length == 0 ? "Discover AD" : null;
 
     public AdModule() : this(ActiveDirectory.Read, CredentialPrompt.EnsureAsync) { }
 
@@ -25,9 +26,10 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
     }
 
     public string DisplayName => "Active Directory";
-    public string Settings(Options o) =>
+    public string Settings(Options o) => o.Targets.Any(t => t.AgentOnly) && o.Targets.All(t => t.Local || t.AgentOnly)
+        ? $"RDA {o.Port} Agent only" :
         $"RDA {o.Port} Upgrade {(o.NoUpgrade ? "off" : "auto")} Deploy {(o.DeployMissing ? "auto" : "manual")}";
-    public string Describe(Target host) => host.Local ? "Local" : "Kerberos";
+    public string Describe(Target host) => host.Local ? "Local" : host.AgentOnly ? "Agent only" : "Kerberos";
     public Task<Assessment?> ShowHostAsync(Target host, Options options, CancellationToken ct, bool remove = false,
         Action<Target, Assessment>? pairingChanged = null)
         => HostMenu.Run(host, options, ct, remove, pairingChanged);
@@ -100,10 +102,8 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
         string[] requested, bool local, CancellationToken ct)
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
-        requestedNames = requested;
         directoryCredential = options.DirectoryCredential;
-        var addresses = new Dictionary<string, string>(comparer);
-        var credentials = new Dictionary<string, string>(comparer);
+        var custom = new Dictionary<string, Target>(comparer);
         var groups = new Dictionary<string, HashSet<string>>(comparer);
         foreach (var section in sections)
         {
@@ -119,19 +119,7 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
                     domains.Add(scope);
                     break;
                 case "host":
-                    ValidateAddress(token);
-                    if (addresses.ContainsKey(token)) throw new ArgumentException($"Duplicate [host:{token}].");
-                    foreach (var (key, value) in section.Fields)
-                    {
-                        if (key == "address" && addresses.TryAdd(token, value))
-                        {
-                            ValidateAddress(value);
-                            continue;
-                        }
-                        if (key == "credential" && Options.IsCredential(value) && credentials.TryAdd(token, value)) continue;
-                        throw new ArgumentException($"Invalid or duplicate field '{key}' in [host:{token}]. Use address and credential.");
-                    }
-                    if (!addresses.ContainsKey(token)) throw new ArgumentException($"Missing address in [host:{token}].");
+                    if (!custom.TryAdd(token, ParseCustom(section))) throw new ArgumentException($"Duplicate [host:{token}].");
                     break;
                 case "group":
                     foreach (var (key, value) in section.Fields)
@@ -149,26 +137,35 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
             }
         }
 
-        IEnumerable<string> names = groups.Count > 0 ? groups.Keys : addresses.Keys;
-        if (domains.Count == 0 && requested.Length > 0) names = requested;
+        IEnumerable<string> names = groups.Keys.Union(custom.Keys, comparer);
+        // A configured address is an alias for the original pairing token, including
+        // on the command line. Never create a second, Kerberos-managed DNS target.
+        var aliases = custom.Values.ToLookup(t => t.Address, comparer);
+        requestedNames = requested = requested.Select(n =>
+        {
+            if (custom.ContainsKey(n) || !aliases.Contains(n)) return n;
+            if (aliases[n].Count() > 1) throw new ArgumentException($"Ambiguous host address '{n}'.");
+            return aliases[n].Single().Name;
+        }).ToArray();
+        bool agentScope = requested.Length > 0 && requested.All(n => custom.GetValueOrDefault(n)?.AgentOnly == true);
+        if ((domains.Count == 0 || agentScope) && requested.Length > 0) names = requested;
         var targets = options.Targets;
         if (!names.Any() && domains.Count == 0 && options.Mode is not (Mode.Scan or Mode.Assess))
             throw new ArgumentException("No remote hosts specified.");
         if (local || (!names.Any() && domains.Count == 0))
-            targets.Add(new(Environment.MachineName, Environment.MachineName, true, [])
-                { ReportedRole = MachineRole.Local(), ReportedWindows = WindowsBuild.Local() });
+            targets.Add(LocalTarget());
         var endpoints = new HashSet<string>(comparer);
         foreach (string host in names.Distinct(comparer))
         {
-            string address = addresses.GetValueOrDefault(host, host);
-            ValidateAddress(address);
-            if (!endpoints.Add(address))
-                throw new ArgumentException($"Multiple hosts point to '{address}'. Use one host token across groups.");
-            targets.Add(new(host, address, false, groups.GetValueOrDefault(host)?.ToArray() ?? [],
-                credentials.GetValueOrDefault(host)));
+            ValidateAddress(host);
+            var target = custom.GetValueOrDefault(host) ?? new Target(host, host, false, []);
+            if (!endpoints.Add(target.Address))
+                throw new ArgumentException($"Multiple hosts point to '{target.Address}'. Use one host token across groups.");
+            targets.Add(target with { Groups = groups.GetValueOrDefault(host)?.ToArray() ?? [] });
         }
 
         staticTargets = targets.ToArray();
+        if (agentScope) return;
 
         // Prompts are serialized on the UI path, never inside parallel assessment or scan workers.
         var checkedNames = new HashSet<string>(comparer);
@@ -178,9 +175,10 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
                 await ensure(reference, ct);
         }
         foreach (var domain in domains) await Ensure(domain.Credential);
-        if (domains.Count == 0 && requested.Length == 0 && options.Mode == Mode.Scan) await Ensure(directoryCredential);
+        if (domains.Count == 0 && requested.Length == 0 && options.Mode == Mode.Scan && targets.Any(t => !t.AgentOnly))
+            await Ensure(directoryCredential);
         if (domains.Count > 0) await ExpandDomains(targets, domains, requested, ct, startup: true);
-        foreach (var host in targets.Where(h => h.SkipReason == null)) await Ensure(host.Credential);
+        foreach (var host in targets.Where(h => h.SkipReason == null && !h.AgentOnly)) await Ensure(host.Credential);
     }
 
     public async Task<Target[]> DiscoverAsync(CancellationToken ct)
@@ -227,27 +225,29 @@ internal sealed class AdModule : IUpdateModule, IInventoryDiscovery, IAgentDeplo
                 if (dns != null && !IsName(dns)) dns = null;
                 if (dns != null && !seen.Add(dns))
                     throw new InvalidDataException($"Ambiguous AD inventory. Multiple objects use {dns}.");
+                string name = dns ?? $"{Dashboard.Clean(computer.Name)} [{computer.Id.ToString("N")[..8]}]";
+                var discovered = new Target(name, dns ?? "", false, [], domain.Credential, reason, path)
+                {
+                    CredentialDomain = domain.Credential == null ? null : domain.Name, DirectoryRole = role,
+                    DirectoryWindows = computer.WindowsVersion, DirectoryOS = computer.OperatingSystem
+                };
                 if (dns != null && byDns.TryGetValue(dns, out int index))
                 {
                     var existing = targets[index];
                     targets[index] = existing with
                     {
-                        GroupPath = path, DirectoryRole = role, DirectoryWindows = computer.WindowsVersion,
+                        DirectorySource = discovered, GroupPath = path, DirectoryRole = role, DirectoryWindows = computer.WindowsVersion,
                         DirectoryOS = computer.OperatingSystem,
-                        Credential = existing.Credential ?? domain.Credential,
-                        CredentialDomain = existing.Credential == null && domain.Credential != null ? domain.Name : null,
+                        Credential = existing.AgentOnly ? existing.Credential : existing.Credential ?? domain.Credential,
+                        CredentialDomain = !existing.AgentOnly && existing.Credential == null && domain.Credential != null ? domain.Name : null,
                         SkipReason = reason
                     };
                     continue;
                 }
-                string name = dns ?? $"{Dashboard.Clean(computer.Name)} [{computer.Id.ToString("N")[..8]}]";
                 if (!byName.TryAdd(name, targets.Count))
                     throw new ArgumentException($"AD name {name} conflicts with an inventory token.");
                 if (dns != null) byDns.Add(dns, targets.Count);
-                targets.Add(new(name, dns ?? "", false, [],
-                    domain.Credential, reason, path) { CredentialDomain = domain.Credential == null ? null : domain.Name,
-                        DirectoryRole = role, DirectoryWindows = computer.WindowsVersion,
-                        DirectoryOS = computer.OperatingSystem });
+                targets.Add(discovered);
             }
         }
         if (requested.Length == 0) return;

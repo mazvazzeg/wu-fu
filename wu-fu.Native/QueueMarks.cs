@@ -2,7 +2,7 @@ namespace WuFu.Native;
 
 internal sealed partial class PlanQueue
 {
-    // Marks are an editor selection, separate from the HOLD hosts used by S/G/i.
+    // Marks are an editor selection, separate from the HOLD hosts used by Save and Start.
     // Identities survive reordering, and two hosts may offer the same revision.
     private readonly HashSet<(string Host, PatchId Id)> marks = [];
     internal int MarkedCount => marks.Count;

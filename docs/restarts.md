@@ -9,16 +9,16 @@
 
 Use **F9 → Options** to change these settings and **Save settings** to keep them.
 
-**Restart policy** controls the final reboot for **Shift+I** and **Shift+F** after a successful install.
+**Restart policy** controls the final reboot for **Shift+F5** and **Shift+F** after a successful install.
 Set `restart_policy=required` in `[global]` (the default) to reboot only when
 Windows Update reports that a restart is required. Otherwise the host finishes
 with its post-install scan. Set `restart_policy=always` to reboot even when
-optional. Both modes allow required intermediate reboots. **i** stays install-only
+optional. Both modes allow required intermediate reboots. **F5** stays install-only
 and **B** stays pending reboot only. Named plans use the policy confirmed at
 the start of each run. Recovery and local continuation retain that policy.
 
 **On restart failure** and **Abort at failures** control the serial queue for
-**Shift+I**, **Shift+F**, **B** and named plans. The defaults in `[global]` are
+**Shift+F5**, **Shift+F**, **B** and named plans. The defaults in `[global]` are
 `restart_failure_action=abort` and `restart_failure_threshold=1`. Set the
 threshold to `2` to stop on the second failed restart, even if a host restarted
 successfully in between. A newly confirmed run, including a resume, starts
@@ -47,7 +47,7 @@ role mismatch fails that host immediately. A retry never reissues an install or 
 
 AD discovery uses the computer account flags for writable and read-only DCs.
 The pinned agent also reports the Windows role, including for static hosts.
-**AD DC** appears in the tree. Press **H** or open the scanned computer with
+**AD DC** appears in the tree. Press **F3** or open the scanned computer with
 **Enter** for its role, domain and health results.
 
 **A** in the tree or host menu, `--assess` and `default_action=assess` take a
@@ -56,7 +56,7 @@ directly. Remote checks use the authenticated RDA (build 19 or later), including
 before an upgrade. An unavailable check is labelled unverified. If an agent is
 missing or too old, deploy or upgrade it with **P**, then assess again.
 
-**H** shows the timestamp and individual AD, DNS and replication results.
+**F3** shows the timestamp and individual AD, DNS and replication results.
 The latest assessment stays visible after scanning, separately from any
 post-restart results. Reassessing replaces the snapshot. Each assessment also
 gets its own entry in `%LOCALAPPDATA%\wu-fu\logs\updates-YYYYMMDD.log`.
@@ -102,7 +102,7 @@ distinguishes interactive pause (`/p`) and outbound push (`/P`). Both are omitte
 The RDA uses its own service identity and a fixed System32 executable. An
 intermediate local DC continuation also requests this sync after verifying boot.
 
-The queue waits for a new check after the command finishes. **H** and the
+The queue waits for a new check after the command finishes. **F3** and the
 update log show the result. Starting with RDA build 28, the controller also
 logs repadmin stdout and stderr with the DC name and timestamp. Each stream
 retains up to 131,072 characters, marking omitted middle text in long output.

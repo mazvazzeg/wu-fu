@@ -105,7 +105,7 @@ internal static class ReceiptTests
             var options = await Options.LoadAsync(["--config", config, "--retry-interval", "7"], default);
             check(options.ForceReplication, "post-boot force_replication defaults to yes");
             check(!options.AlwaysRestart && options.GlobalValues()["restart_policy"] == "required",
-                "Shift+I defaults to reboot only when required");
+                "Shift+F5 defaults to reboot only when required");
             var menu = new CommanderMenu(options, MenuView.Tree);
             void Key(ConsoleKey key, char c = '\0') => menu.Input(new(c, key, false, false, false));
             Key(ConsoleKey.LeftArrow);
@@ -137,7 +137,7 @@ internal static class ReceiptTests
             check(!options.ForceReplication, "F9 toggles Force DC replication");
             Key(ConsoleKey.DownArrow);
             Key(ConsoleKey.Enter);
-            check(options.AlwaysRestart, "F9 toggles Shift+I restart policy to always");
+            check(options.AlwaysRestart, "F9 toggles Shift+F5 restart policy to always");
             check(options.AutoRescan && options.MaxPasses == 5, "F9 edits automatic passes and limit");
             check(!new RestartFailures(options).Record().Continue, "restart failure defaults to abort on one failure");
             Key(ConsoleKey.DownArrow);

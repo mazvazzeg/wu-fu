@@ -7,6 +7,9 @@ namespace WuFu.Native;
 
 internal static class Remote
 {
+    internal const string ManualService = "Agent only. Manage the RDA locally with wu-fu-rda.exe --install, --upgrade or --uninstall.";
+    private const string ManualUpgrade = "Upgrade locally with wu-fu-rda.exe --upgrade, then reassess.";
+    private static string MissingPin(Target host) => $"No saved pin for {host.Name}. Use Manage host (F4) then Enroll (E) with the RDA fingerprint.";
     internal sealed class IdentityFailure() : AuthenticationException("RDA certificate rejected. Check the pin, validity and server role.");
     private static bool Transient(Exception ex) =>
         ex is IOException or SocketException or TimeoutException || ex is AuthenticationException and not IdentityFailure;
@@ -107,7 +110,7 @@ internal static class Remote
         if (known != null && !string.Equals(known, pin, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The saved RDA fingerprint differs. Verify the host and existing pairing before recovery.");
         var status = await Request(address, port, controller, pin, "status", ct);
-        if (NeedsUpgrade(status)) throw new InvalidOperationException("RDA is older than this controller. Use the matching release.");
+        if (NeedsUpgrade(status)) throw new InvalidOperationException("RDA is older than this controller. " + ManualUpgrade);
         return status;
     }
 
@@ -122,7 +125,7 @@ internal static class Remote
 
     public static async Task<ScanResult?> Scan(Target host, Options options,
         Action<string, string?> report, CancellationToken ct) =>
-        (await Run(host, options, options.Mode == Mode.Scan && options.DeployMissing ? Mode.Deploy : options.Mode,
+        (await Run(host, options, options.Mode == Mode.Scan && options.DeployMissing && !host.AgentOnly ? Mode.Deploy : options.Mode,
             true, report, ct)).Scan;
 
     public static async Task<ScanResult> Install(Target host, Options options, UpdateRoute route, PatchId[] ids,
@@ -529,6 +532,7 @@ internal static class Remote
             string? expected = known;
             if (known == null)
             {
+                if (host.AgentOnly) return new(Readiness.Pair, MissingPin(host));
                 report($"Checking Kerberos on {host.Address}", null);
                 var result = await Bootstrap.Run(host, options, "Assess", Identity.ControllerPin, null, limit.Token);
                 if (result == "Absent")
@@ -553,6 +557,7 @@ internal static class Remote
             await AssessRole(host, options.Port, controller, expected!, status, report, limit.Token);
             if (older)
             {
+                if (host.AgentOnly) return new(Readiness.Upgrade, ManualUpgrade, status.Version);
                 if (options.NoUpgrade) throw new InvalidOperationException("Verified. Agent upgrade required but disabled.");
                 await Bootstrap.VerifyPackage(limit.Token);
                 return new(Readiness.Upgrade, "Verified. Agent upgrade required.", status.Version);
@@ -567,6 +572,7 @@ internal static class Remote
     public static async Task<Assessment> Uninstall(Target host, Options options, Action<string, string?> report, CancellationToken ct,
         bool afterJob = false, Guid? unusedTicket = null)
     {
+        if (host.AgentOnly) throw new InvalidOperationException(ManualService);
         if (host.Local || host.SkipReason != null || Identity.Known(host.Name) is not { } pin)
             throw new InvalidOperationException("Uninstall requires a paired remote host.");
         bool held = CheckRemoval(host, options);
@@ -650,7 +656,8 @@ internal static class Remote
             { await Task.Delay(750, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                throw new IOException($"Channel failed. Use --inspect. {e.Message}", e);
+                throw new IOException(host.AgentOnly ? $"Check RDA, address, firewall and saved pin. {e.Message}" :
+                    $"Channel failed. Use --inspect. {e.Message}", e);
             }
         }
     }
@@ -673,7 +680,9 @@ internal static class Remote
         Action<string, string?> report, CancellationToken ct)
     {
         if (host.SkipReason != null) throw new InvalidOperationException(host.SkipReason);
-        if (mode == Mode.Inspect)
+        if (host.AgentOnly && mode is Mode.Deploy or Mode.Repair or Mode.Reset)
+            throw new InvalidOperationException(ManualService);
+        if (mode == Mode.Inspect && !host.AgentOnly)
         {
             report($"Local controller: {Identity.ControllerPin}", null);
             report("Inspecting installed service via Kerberos", null);
@@ -684,6 +693,7 @@ internal static class Remote
         bool deploying = mode == Mode.Deploy;
         // Keep trust bound to the logical computer across address changes.
         string? pin = mode == Mode.Reset ? null : Identity.Known(host.Name);
+        if (host.AgentOnly && pin == null) throw new InvalidOperationException(MissingPin(host));
         bool upgradedForRotation = false;
         Task<string> ApplyUpgrade(string ownerPin, string agentPin) =>
             Bootstrap.Run(host, options, "Upgrade", ownerPin, agentPin, ct);
@@ -698,7 +708,7 @@ internal static class Remote
             return updated;
         }
         if (pin != null && mode != Mode.Repair)
-            pin = await CertificateRenewal.BeforeWork(host, options, ct, deploying || scan ? UpgradeBeforeRotation : null);
+            pin = await CertificateRenewal.BeforeWork(host, options, ct, !host.AgentOnly && (deploying || scan) ? UpgradeBeforeRotation : null);
         bool changed = mode is Mode.Reset or Mode.Repair || pin == null;
         if (pin == null && mode == Mode.Scan)
             throw new InvalidOperationException("No trusted agent pin. Use --inspect, then --deploy or --repair.");
@@ -728,6 +738,7 @@ internal static class Remote
         if (changed) Identity.Remember(host.Name, pin!);
         if (older && (scan || deploying))
         {
+            if (host.AgentOnly) throw new InvalidOperationException(ManualUpgrade);
             status = await UpgradeAgent(host, options, status, controller, pin!, ApplyUpgrade, report, ct);
             host.RecordVersions(status);
         }

@@ -132,7 +132,7 @@ internal static class CycleTests
         var held = row with { Result = result.Result, Failed = true };
         check(JobProgress.Describe(held).Label == "HOLD" && Dashboard.HostStatus(host, held).Text.Contains("reoffered") &&
             Dashboard.Detail(result.Result.Updates.Single()).Contains("REOFFERED") &&
-            new UpdateReview(held).Input(ConsoleKey.I, true) == null, "repeated offers are flagged in the tree and review");
+            !new UpdateReview(held).CanQueue, "repeated offers are flagged in the tree and review");
         var mixed = held with { Result = result.Result with { Updates = [result.Result.Updates.Single(), d] },
             Completed = [a.Identity!] };
         var next = InstallPlan.Single(mixed, mixed.Result.Updates, true).Choices.Single();
