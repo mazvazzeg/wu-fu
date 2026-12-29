@@ -645,6 +645,7 @@ internal static partial class Dashboard
                 if (updates?.Host.Name.Equals(host.Name, StringComparison.OrdinalIgnoreCase) == true) updates = null;
             }
             int selected = 0, scroll = 0, saveScroll = 0;
+            var tree = new ListViewport();
             bool detail = false, savePending = false;
             string? notice = logFailed ? "Unable to write the update log." : null;
             Target[]? pendingDeployment = null;
@@ -984,7 +985,7 @@ internal static partial class Dashboard
                         if (savePending) saveVisible = options.DrawSave(ref saveScroll);
                         else if (confirmation != null) confirmation.Draw(options);
                         else if (updates != null) updates.Draw(canInstall, options.AlwaysRestart, options.Route, status);
-                        else Draw(snapshot, selected, detail, scroll, options, review, action, notice, status,
+                        else Draw(snapshot, selected, tree, detail, scroll, options, review, action, notice, status,
                             confirming: pendingDeployment != null, installation: installation);
                     }
                     var size = (Console.WindowWidth, Console.WindowHeight);
@@ -1081,6 +1082,20 @@ internal static partial class Dashboard
                             var menu = new CommanderMenu(options, updates == null ? MenuView.Tree : MenuView.Updates,
                                 action == TreeAction.Idle, context);
                             var command = await menu.ShowAsync(Background, ct, inputKey.Key == ConsoleKey.F2);
+                            if (menu.Selection != SelectionCommand.None)
+                            {
+                                Background();
+                                try
+                                {
+                                    var selections = new SelectionStore(SelectionStore.PathFor(picker.Path));
+                                    notice = await selections.ShowAsync(menu.Selection, review, Background, ct);
+                                }
+                                catch (Exception ex) when (ex is not OperationCanceledException)
+                                {
+                                    notice = "Selection error. " + Clean(ex.Message);
+                                }
+                                continue;
+                            }
                             if (options.StateFile != statePath)
                             {
                                 try
@@ -1313,20 +1328,13 @@ internal static partial class Dashboard
                             }
                             continue;
                         }
-                        int delta = key switch { ConsoleKey.UpArrow => -1, ConsoleKey.DownArrow => 1,
-                            ConsoleKey.PageDown => 8, ConsoleKey.PageUp => -8,
-                            _ => 0 };
-                        int Move(int position, int last) => key switch
-                        {
-                            ConsoleKey.Home => 0, ConsoleKey.End => last,
-                            _ => Math.Clamp(position + delta, 0, last)
-                        };
+                        bool navigation = key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.Home
+                            or ConsoleKey.End or ConsoleKey.PageUp or ConsoleKey.PageDown;
                         if (savePending)
                         {
-                            if (key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.Home or ConsoleKey.End
-                                or ConsoleKey.PageUp or ConsoleKey.PageDown)
+                            if (navigation)
                             {
-                                saveScroll = Move(saveScroll, 100000);
+                                saveScroll = ListViewport.Scroll(key, saveScroll, int.MaxValue, Math.Max(1, Console.WindowHeight - 3));
                                 continue;
                             }
                             if (key is not (ConsoleKey.Y or ConsoleKey.Escape)) continue;
@@ -1400,13 +1408,12 @@ internal static partial class Dashboard
                             continue;
                         }
                         if (key == ConsoleKey.Escape) { detail = false; scroll = 0; continue; }
-                        if (detail && (delta != 0 || key is ConsoleKey.Home or ConsoleKey.End))
+                        if (detail && navigation)
                         {
                             var host = review.Entries[selected].Members[0];
                             int width = Math.Max(1, Console.WindowWidth - 3);
                             int count = DetailLines(host, review.Status(host), width).Length;
-                            scroll = Move(scroll,
-                                Math.Max(0, count - Math.Clamp((Console.WindowHeight - 1) / 4, 1, 7)));
+                            scroll = ListViewport.Scroll(key, scroll, count, Math.Clamp((Console.WindowHeight - 1) / 4, 1, 7));
                             continue;
                         }
                         if (key == ConsoleKey.H && !review.Entries[selected].IsGroup)
@@ -1480,7 +1487,7 @@ internal static partial class Dashboard
                         if (key == ConsoleKey.D && discovery?.DiscoveryLabel != null)
                         {
                             using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            Draw(snapshot, selected, detail, scroll, options, review, action,
+                            Draw(snapshot, selected, tree, detail, scroll, options, review, action,
                                 "Reading directory...  Esc Cancel   Q Quit", status, busy: true);
                             try
                             {
@@ -1521,7 +1528,7 @@ internal static partial class Dashboard
                             { notice = "Discovery failed. " + Clean(ex.Message); }
                             continue;
                         }
-                        selected = Move(selected, review.Entries.Count - 1);
+                        selected = tree.Move(key, selected, review.Entries.Count);
                         if (key is ConsoleKey.RightArrow or ConsoleKey.LeftArrow ||
                             key == ConsoleKey.Enter && review.Entries[selected].IsGroup)
                         {

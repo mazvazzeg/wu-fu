@@ -25,6 +25,9 @@ jobs:
       - name: Check enrollment policy with simulated inventory
         shell: powershell
         run: .\tests\Enrollment.ps1
+      - name: Check workstation policy with simulated Group Policy commands
+        shell: powershell
+        run: .\tests\WorkstationGpo.ps1
       - name: Check artifact retention in a temporary directory
         run: .\tests\Retention.ps1
       - name: Package and verify recorded release

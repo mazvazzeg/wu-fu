@@ -8,6 +8,7 @@ Use Windows x64, the .NET 8 SDK (8.0.4xx) and PowerShell 7. Windows PowerShell 5
 dotnet build .\wu-fu.sln -c Release
 dotnet run --project .\tests\Tests.csproj -c Release
 powershell.exe -NoProfile -File .\tests\Enrollment.ps1
+powershell.exe -NoProfile -File .\tests\WorkstationGpo.ps1
 .\tests\Retention.ps1
 .\scripts\build-release.ps1 -Rebuild -SkipTestCopy
 $exe = Get-ChildItem .\artifacts\stage -Recurse -Filter wu-fu.exe |

@@ -129,10 +129,26 @@ screen for the effective restart policy.
 Each domain starts expanded. OUs and containers such as `CN Computers`
 start folded. Only branches with returned computer objects are shown.
 
+To reuse a set of computers, mark them and choose **F2 → Save selection...**.
+Enter a name. WU-FU asks before replacing an existing selection. It saves the
+individual computers, including those in folded branches, in
+`%LOCALAPPDATA%\wu-fu\selections.dat`, protected by your Windows account.
+
+After discovery, choose **F2 → Load selection...** and press **Enter** on a name.
+This replaces the marks with computers whose names and addresses still match.
+New OU members stay unmarked. WU-FU shows the matched count and keeps your
+current marks if none match. Loading a selection leaves the queue unchanged.
+
+In the **Load selection...** list, highlight a name and press **F2** to rename
+it or **Delete** then **Y** to remove it. **Esc** cancels the edit. Renaming
+or deleting a saved selection leaves your current marks and queued jobs alone.
+
 | Key | Action in review |
 | --- | --- |
 | **F1** | Show the workflow and shortcuts for this screen. |
 | **F2** | List available actions for the current screen and selection. |
+| **Up / Down** | Move the highlight one row. The list scrolls when the highlight reaches an edge. |
+| **PgUp / PgDn** | Scroll one visible page while keeping the highlight on the same screen row. |
 | **Right** | Expand a group or move into its first child. |
 | **Left** | Collapse a group or move to the parent. |
 | **Enter** | Toggle a group, review a completed scan, or manage an unscanned remote host. **Esc** returns to the same tree row. |

@@ -115,7 +115,7 @@ internal static partial class Dashboard
         return $" {Build.Banner}   {title}   |   ";
     }
 
-    private static void Draw(Row[] rows, int selected, bool detail, int scroll,
+    private static void Draw(Row[] rows, int selected, ListViewport tree, bool detail, int scroll,
         Options options, ReviewSelection review, TreeAction action, string? notice, QueueStatus queue,
         bool busy = false, bool confirming = false, InstallPlan? installation = null)
     {
@@ -169,7 +169,7 @@ internal static partial class Dashboard
         var focusedRow = review.Status(focusedHost);
         int extra = detail && !focus.IsGroup ? Math.Clamp(h / 4, 1, 7) : 0;
         int capacity = Math.Max(1, h - 11 - extra);
-        int first = Math.Max(0, selected - capacity + 1);
+        int first = tree.Show(selected, review.Entries.Count, capacity);
         for (int i = first; i < Math.Min(review.Entries.Count, first + capacity); i++)
         {
             var entry = review.Entries[i];

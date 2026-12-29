@@ -171,6 +171,16 @@ internal sealed class ReviewSelection
 
     public bool ApplySelectionKey(ConsoleKey key) => SelectionKeys.Apply(key, marked, targets.Select(t => t.Name));
 
+    internal int Restore(HostSelection selection)
+    {
+        var saved = selection.Hosts.ToHashSet();
+        var matches = targets.Where(t => saved.Contains(SelectionHost.From(t))).Select(t => t.Name).ToArray();
+        if (matches.Length == 0) return 0;
+        marked.Clear();
+        marked.UnionWith(matches);
+        return marked.Count;
+    }
+
     public int Toggle(int index)
     {
         var entry = Entries[index];

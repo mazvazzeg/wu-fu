@@ -57,6 +57,10 @@ internal sealed class CommandContext
             if (group) context.Selection.Add(new(focus.Collapsed ? "Expand group" : "Collapse group", ConsoleKey.Enter));
             else if (review.Status(host) is { Done: true, Result: not null })
                 context.Selection.Add(new("Review updates", ConsoleKey.Enter));
+            if (review.Count > 0)
+                context.Selection.Add(new("Save selection...", 0, Shortcut: "", Selection: SelectionCommand.Save));
+            if (File.Exists(SelectionStore.PathFor(libraryPath)))
+                context.Selection.Add(new("Load selection...", 0, Shortcut: "", Selection: SelectionCommand.Load));
         }
         else
         {

@@ -6,7 +6,7 @@ WU-FU lets you manage Windows updates for a small business from one computer. Yo
 
 You can install updates on several computers at once while restarting them one at a time. After a domain controller restarts, WU-FU checks that the directory, DNS and replication are working before moving on.
 
-**0.1.0** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
+**0.1.2** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
 
 [First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
 
@@ -25,12 +25,12 @@ Both programs include .NET 8. Use **64-bit Windows on an Intel or AMD processor*
 
 ### Which Windows versions can I use?
 
-These are the intended targets for WU-FU 0.1.0. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
+These are the intended targets for WU-FU 0.1.2. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
 
 | Windows version (x64) | Install RDA from controller | Install RDA on target | Run WU-FU locally |
 | --- | --- | --- | --- |
 | Windows Server 2016, 2019, 2022 and 2025 | Yes, with WinRM | Yes | Yes |
-| Windows 11 and [supported Windows 10 editions](https://github.com/dotnet/core/blob/main/release-notes/8.0/supported-os.md) | Yes, after enabling PowerShell remoting, usually through Group Policy | Yes | Yes, including standalone PCs |
+| Windows 11 and [supported Windows 10 editions](https://github.com/dotnet/core/blob/main/release-notes/8.0/supported-os.md) | Yes, with PowerShell remoting enabled. Use [New-WuFuGPO.ps1](docs/New-WuFuGPO.ps1) or follow the [workstation GPO guide](docs/active-directory.md#workstation-gpo-settings). | Yes | Yes, including standalone PCs |
 | Windows Server 2012 and 2012 R2 | Unsupported | Unsupported | Unverified. See below |
 | Windows Server 2003, 2008 and their R2 editions, Windows XP, Vista, 7, 8 and 8.1 | No | No | No |
 | 32-bit Windows, Windows on ARM, Linux and macOS | No | No | No |

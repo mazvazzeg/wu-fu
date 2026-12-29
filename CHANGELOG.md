@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.1.2
+
+- Added [New-WuFuGPO.ps1](docs/New-WuFuGPO.ps1) to the portable ZIP. [Preview and create](docs/active-directory.md#workstation-gpo-settings) an unlinked workstation GPO for WinRM and controller-scoped firewall access to WinRM and the RDA.
+
+## 0.1.1
+
+- Save and load [named computer selections](docs/getting-started.md#navigating-the-directory-tree) from **F2** in the host tree. In the saved list, **F2** renames a selection and **Delete** removes it after confirmation.
+- Arrow keys scroll at the top and bottom of the list. **PgUp** and **PgDn** keep the highlight on the same screen row while paging through hosts, updates and queued work.
+- Document the [three workstation Group Policy settings](docs/active-directory.md#workstation-gpo-settings) for automatic agent deployment.
+
 ## 0.1.0
 
 First public release of WU-FU for Windows x64. The controller and Remote Deployment Agent (RDA) include the .NET runtime.

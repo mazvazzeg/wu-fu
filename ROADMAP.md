@@ -24,7 +24,26 @@ work. The [module guide](CONTRIBUTING.md#adding-a-module) covers the current imp
   needed and verify the host after it restarts.
 - Allow Windows and Linux hosts in the same plan, history and reports.
 
-## 0.3 — Hyper-V integration\*
+## 0.3 — Package caching and Hyper-V integration
+
+### Modular package cache
+
+Run an optional HTTP cache on the controller. Let each update provider use
+the cache independently. Share disk storage, byte-range handling, concurrent
+download deduplication, eviction and bandwidth reporting across modules.
+
+| Proposed module | Scope |
+| --- | --- |
+| `cache/wu` | Cache eligible HTTP downloads from approved Microsoft update hosts. First verify which downloads reach the proxy through WU-FU's session settings, including when Delivery Optimization is active. |
+| `cache/apt` | Use APT's HTTP proxy settings for Debian and Ubuntu package downloads. |
+| `cache/rpm` | Use DNF or YUM HTTP proxy settings for RPM downloads on RHEL-compatible systems. |
+
+Each module decides which URLs are eligible and when a cached file can be
+reused. Keep metadata requests uncached, leave HTTPS traffic encrypted and
+preserve the client's signature and integrity checks. Start with a two-host
+pilot for each module to measure how many bytes the second host can reuse.
+
+### Hyper-V integration\*
 
 \* **The host hypervisor is a separate provider.** Hyper-V is the first
 implementation. A future Proxmox provider should use the same orchestration
@@ -54,6 +73,7 @@ can combine providers according to its OS, infrastructure and workloads.
 | Provider | Responsibility | Examples |
 | --- | --- | --- |
 | Update | Scan, install and request reboots | Windows RDA, Linux SSH |
+| Cache | Identify reusable package downloads and serve them from the controller | Windows Update, APT, DNF/YUM |
 | Hypervisor | Discover hosts and guests, resolve guest identity and perform VM operations | Hyper-V, later Proxmox |
 | Protection | Apply pre-update protection and retention policies, calling the hypervisor provider for VM operations | Windows System Restore, VM checkpoints or snapshots |
 | Health | Assess services before updates and verify recovery afterward | AD, DNS, IIS, SQL Server, Exchange, SSH |

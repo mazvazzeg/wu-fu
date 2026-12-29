@@ -192,6 +192,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private int index;
     private bool replace;
     public PlanCommand Plan { get; private set; }
+    internal SelectionCommand Selection { get; private set; }
     private string? editing, error;
     public bool Closed { get; private set; }
     public bool Save { get; private set; }
@@ -233,6 +234,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         if (Disabled(item) is { } reason) { error = reason; return null; }
         Closed = true;
         if (item.Reports) { OpenHistory = true; return null; }
+        if (item.Selection != SelectionCommand.None) { Selection = item.Selection; return null; }
         Plan = item.Plan;
         return item.Input;
     }

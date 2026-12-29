@@ -18,6 +18,8 @@ internal sealed record LiveJob(string Action, InstallPlan? Plan, int Index, Work
 // Only an unconfirmed draft can merge selections from the current scans.
 internal sealed partial class PlanQueue
 {
+    private readonly ListViewport viewport = new();
+    private int recoveryRows = 1;
     internal static PlanCommand Shortcut(ConsoleKeyInfo input) => input.Modifiers == 0 ? input.Key switch
     {
         ConsoleKey.F7 => PlanCommand.Queue,
@@ -377,17 +379,9 @@ internal sealed partial class PlanQueue
         if (key is not (ConsoleKey.Home or ConsoleKey.End or ConsoleKey.UpArrow or ConsoleKey.DownArrow
             or ConsoleKey.PageUp or ConsoleKey.PageDown)) return;
         var rows = VisibleRows();
-        int position = details ? scroll : rows.IndexOf((index, package));
-        int last = details ? Patches(order[index]).Length : rows.Count - 1;
-        position = Math.Clamp(key switch
-        {
-            ConsoleKey.Home => 0, ConsoleKey.End => last,
-            ConsoleKey.DownArrow => position + 1, ConsoleKey.UpArrow => position - 1,
-            ConsoleKey.PageDown => position + 8, ConsoleKey.PageUp => position - 8,
-            _ => position
-        }, 0, last);
-        if (details) scroll = position;
-        else (index, package) = rows[position];
+        if (details)
+            scroll = ListViewport.Scroll(key, scroll, Patches(order[index]).Length + 1, recoveryRows);
+        else (index, package) = rows[viewport.Move(key, rows.IndexOf((index, package)), rows.Count)];
     }
 
     internal async Task ShowRecoveryAsync(string path, CancellationToken ct)
@@ -455,23 +449,24 @@ internal sealed partial class PlanQueue
         Line(details ? " " + Name(order[index]) : "    ORDER   HOST   /   UPDATES   /   STATUS", ConsoleColor.Cyan);
         Line(Prompt.Rule(width), ConsoleColor.DarkCyan);
         int capacity = Math.Max(1, height - 6);
+        recoveryRows = capacity;
         if (order.Count == 0) Line(" No steps left. S saves removals. Esc cancels.", ConsoleColor.Yellow);
         else if (details)
         {
             int i = order[index];
             var patches = Patches(i);
             var route = saved.Hosts[i].Route;
-            int start = Math.Min(scroll, Math.Max(0, patches.Length + 1 - capacity));
-            if (start == 0) Line($" Source {route.Source}   Proxy {route.Proxy ?? "system"}", ConsoleColor.Cyan);
+            scroll = Math.Min(scroll, Math.Max(0, patches.Length + 1 - capacity));
+            if (scroll == 0) Line($" Source {route.Source}   Proxy {route.Proxy ?? "system"}", ConsoleColor.Cyan);
             if (saved.Hosts[i].Phase == PlanPhase.AwaitScan) Line(" Fresh scan at this step.");
-            foreach (var patch in patches.Skip(Math.Max(0, start - 1)).Take(height - y - 3))
+            foreach (var patch in patches.Skip(Math.Max(0, scroll - 1)).Take(height - y - 3))
                 Line($" {Label(i, patch)} {patch.Kb}  rev {patch.Identity?.Revision}  {patch.Title}");
         }
         else
         {
             var rows = VisibleRows();
             if (!rows.Contains((index, package))) package = -1;
-            int start = Math.Max(0, rows.IndexOf((index, package)) - capacity + 1);
+            int start = viewport.Show(rows.IndexOf((index, package)), rows.Count, capacity);
             foreach (var (n, p) in rows.Skip(start).Take(capacity))
             {
                 int i = order[n];

@@ -117,6 +117,26 @@ internal static class MenuTests
             Choose(blank, 0, 1) == null && !blank.Closed, "F9 explains disabled commands and blocks Enter");
         empty.Toggle(0);
         var freshMenu = Open(empty);
+        check(blank.Available().All(i => i.Selection == SelectionCommand.None) &&
+            freshMenu.Available().Single(i => i.Selection == SelectionCommand.Save).Label == "Save selection...",
+            "F2 offers save for marked computers only");
+        var storage = new SelectionStore(SelectionStore.PathFor(library));
+        try
+        {
+            storage.Save("Pilot", empty);
+            check(Open(new ReviewSelection(hosts)).Available().Single(i => i.Selection == SelectionCommand.Load)
+                    .Label == "Load selection..." &&
+                Open(review, new UpdateReview(draft.Choices[0].Row)).Available().All(i => i.Selection == SelectionCommand.None),
+                "F2 can load into an unmarked tree and keeps host selection actions out of update review");
+            storage.Delete(storage.Read().Single());
+            check(Open(empty).Available().All(i => i.Selection != SelectionCommand.Load),
+                "deleting the last saved selection hides the load action");
+        }
+        finally
+        {
+            File.Delete(SelectionStore.PathFor(library));
+            Directory.Delete(Path.GetDirectoryName(library)!);
+        }
         check(freshMenu.Available().All(i => !i.Reports && i.Key is not (ConsoleKey.D1 or ConsoleKey.D2 or
             ConsoleKey.Add or ConsoleKey.Subtract or ConsoleKey.Multiply or ConsoleKey.Insert or ConsoleKey.Spacebar or
             ConsoleKey.Q or ConsoleKey.F9) && !i.Plan.Exact()), "F2 omits selection, reports, settings, quit and unscanned revisions");

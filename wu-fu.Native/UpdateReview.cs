@@ -5,6 +5,7 @@ internal sealed class UpdateReview(Row initial)
     private Row row = initial;
     private ScanResult result => row.Result!;
     private int index;
+    private readonly ListViewport viewport = new();
     private readonly HashSet<int> marked = [];
     private string? notice;
     public bool Closed { get; private set; }
@@ -65,16 +66,7 @@ internal sealed class UpdateReview(Row initial)
             else PendingRelease = result.Updates[index];
             return null;
         }
-        int delta = key switch
-        {
-            ConsoleKey.UpArrow => -1, ConsoleKey.DownArrow => 1,
-            ConsoleKey.PageUp => -8, ConsoleKey.PageDown => 8, _ => 0
-        };
-        index = key switch
-        {
-            ConsoleKey.Home => 0, ConsoleKey.End => result.Updates.Length - 1,
-            _ => Math.Clamp(index + delta, 0, result.Updates.Length - 1)
-        };
+        index = viewport.Move(key, index, result.Updates.Length);
         if (SelectionKeys.Apply(key, marked, Enumerable.Range(0, result.Updates.Length)
             .Where(i => !result.Updates[i].Reoffered)))
         {
@@ -165,7 +157,7 @@ internal sealed class UpdateReview(Row initial)
                 item.MayPrompt && policy.ForceInteractive ? $" FORCED | Try silent installation separately | {item.Title}" :
                 $" {index + 1}/{result.Updates.Length}   {item.Title}";
             int slots = Math.Max(1, h - y - 4 - Math.Min(4, (title.Length + w - 1) / w));
-            int first = Math.Max(0, index - slots + 1);
+            int first = viewport.Show(index, result.Updates.Length, slots);
             Line("     KB             SEVERITY   CACHE   TITLE", ConsoleColor.Cyan);
             for (int i = first; i < Math.Min(result.Updates.Length, first + slots); i++)
             {

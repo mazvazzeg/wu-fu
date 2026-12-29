@@ -16,7 +16,7 @@ $expected = @(
     'wu-fu.exe', 'wu-fu-rda.exe', 'SHA256SUMS.txt', 'wu-fu.conf.SAMPLE',
     'README.md', 'LICENSE', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ROADMAP.md',
     'dotnet/LICENSE.TXT', 'dotnet/THIRD-PARTY-NOTICES.TXT', 'dotnet/components.txt',
-    'docs/getting-started.md', 'docs/active-directory.md', 'docs/automation.md',
+    'docs/getting-started.md', 'docs/active-directory.md', 'docs/New-WuFuGPO.ps1', 'docs/automation.md',
     'docs/configuration.md', 'docs/operations.md', 'docs/queues.md', 'docs/restarts.md'
 )
 $zip = [IO.Compression.ZipFile]::OpenRead($path)

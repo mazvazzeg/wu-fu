@@ -3,6 +3,7 @@
 [WU-FU](../README.md) · [Configuration sample](../wu-fu.conf.SAMPLE) · [Security](../SECURITY.md)
 
 - [Set up a pilot OU](#set-up-a-pilot-ou)
+- [Workstation GPO settings](#workstation-gpo-settings)
 - [AD credentials and inventory](#ad-credentials-and-inventory)
 - [Assessment and deployment](#assessment-and-deployment)
 - [Install the RDA without WinRM](#install-the-rda-without-winrm)
@@ -64,6 +65,66 @@ retains its token and credential override and shares selection across groups.
 Use the FQDN or a defined token with `--host`. When a domain is configured,
 an unlisted name is rejected. Use `--no-config` for an independent operation.
 Use **D** in review to refresh directory membership.
+
+## Workstation GPO settings
+
+For automatic RDA deployment to Windows 10 and 11, use the included
+[New-WuFuGPO.ps1](New-WuFuGPO.ps1) helper or configure the three settings manually.
+
+### Create the GPO with PowerShell
+
+On a domain management computer, open **Windows PowerShell 5.1** with an account
+that can create and edit GPOs. Install the RSAT Group Policy Management and AD DS
+tools if needed. The script uses the GroupPolicy, ActiveDirectory and NetSecurity modules.
+
+From the extracted WU-FU folder, replace `192.168.1.10` with the controller's fixed
+IPv4 address as seen by the workstations. Preview first, then create the policy.
+
+```powershell
+.\docs\New-WuFuGPO.ps1 -ControllerIP 192.168.1.10 -WhatIf
+.\docs\New-WuFuGPO.ps1 -ControllerIP 192.168.1.10
+```
+
+The script creates **WU-FU - Workstation Management** in the signed-in user's
+domain and leaves it **unlinked**. It refuses to overwrite an existing GPO.
+Use `-Name 'WU-FU Pilot'` for another name and `-RdaPort 55110` if you changed
+`port` in `wu-fu.conf` to 55110.
+
+Review the GPO in **Group Policy Management** (`gpmc.msc`). It enables the IPv4
+WinRM listener and adds Domain profile rules for WinRM (TCP 5985) and the RDA
+executable (TCP 54322 by default), both scoped to the controller. Check for
+other rules that already allow broader access. Link the GPO to a pilot workstation OU.
+
+The helper sets WinRM startup to Automatic under **Computer Configuration →
+Preferences → Windows Settings → Registry**. After policy applies, restart the
+pilot workstation if WinRM is stopped. Unlinking the GPO does not reset this
+startup preference. In WU-FU, mark the workstation and press **A** to assess it.
+
+### Configure the GPO manually
+
+1. **Start WinRM automatically**
+
+   Computer Configuration → Policies → Windows Settings → Security Settings → System Services → Windows Remote Management (WS-Management)
+
+   Select **Define this policy setting** and set the startup mode to **Automatic**.
+
+2. **Enable the WinRM listener**
+
+   Computer Configuration → Policies → Administrative Templates → Windows Components → Windows Remote Management (WinRM) → WinRM Service → Allow remote server management through WinRM
+
+   Select **Enabled**, set **IPv4 filter** to `*` and leave **IPv6 filter** empty for IPv4-only access.
+   These filters select the workstation's listening addresses. Set the controller's IP address in step 3.
+
+3. **Allow WinRM from the WU-FU controller**
+
+   Computer Configuration → Policies → Windows Settings → Security Settings → Windows Defender Firewall with Advanced Security → Inbound Rules → New Rule
+
+   Create a **Custom** rule named `WU-FU - WinRM` for **TCP** local port **5985**.
+   Under **Scope → Remote IP addresses**, select **These IP addresses** and add only the controller's IPv4 address.
+   Choose **Allow the connection** and select only the **Domain** profile.
+
+WU-FU creates the RDA firewall rule during deployment (TCP **54322** by default).
+If domain policy ignores local firewall rules, allow that port from the controller in Group Policy too.
 
 ## AD credentials and inventory
 

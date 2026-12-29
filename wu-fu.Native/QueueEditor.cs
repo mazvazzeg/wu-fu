@@ -315,12 +315,7 @@ internal sealed partial class PlanQueue
                 if (key is ConsoleKey.DownArrow or ConsoleKey.UpArrow or ConsoleKey.Home or ConsoleKey.End
                     or ConsoleKey.PageDown or ConsoleKey.PageUp)
                 {
-                    current = Math.Clamp(key switch
-                    {
-                        ConsoleKey.Home => 0, ConsoleKey.End => rows.Count - 1,
-                        ConsoleKey.DownArrow => current + 1, ConsoleKey.UpArrow => current - 1,
-                        ConsoleKey.PageDown => current + 8, _ => current - 8
-                    }, 0, rows.Count - 1);
+                    current = viewport.Move(key, current, rows.Count);
                     owner = rows[current].Queue;
                     owner.index = rows[current].Host;
                     owner.package = rows[current].Package;
@@ -497,7 +492,7 @@ internal sealed partial class PlanQueue
             $"Step   |  Prune {(hold.RemoveCompleted ? "yes" : "no")}", ConsoleColor.Cyan);
         Line(Prompt.Rule(width), ConsoleColor.DarkCyan);
         int capacity = Math.Max(1, height - 7);
-        int start = Math.Max(0, current - capacity + 1);
+        int start = viewport.Show(current, rows.Count, capacity);
         if (rows.Count == 0) Line(" Empty. Esc to mark hosts or updates. F5 adds JOB, F6 adds HOLD.");
         for (int n = start; n < Math.Min(rows.Count, start + capacity); n++)
         {

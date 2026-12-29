@@ -140,7 +140,8 @@ internal static class TreeTests
         client.RecordVersions(new("0.1.0.1", WindowsVersion: "10.0.20348.4529", WindowsRelease: "2022\nX"));
         check(client.WindowsLabel(true, true) == "20348.4529", "invalid Windows release and stale AD ignored");
         check(client.Outdated() && app.Outdated("0.1.0.1") && !app.Outdated() && !app.Outdated(Build.FileVersion) &&
-            !app.Outdated("0.1.0.99999") && !first[0].Outdated("0.1.0.1"), "yellow only for outdated remote RDA versions");
+            !app.Outdated($"{Build.AgentVersion.ToString(3)}.99999") && !first[0].Outdated("0.1.0.1"),
+            "yellow only for outdated remote RDA versions");
         var verified = new ScanResult([], false, Installed: true, RestartVerified: true);
         var rebooted = new Row(app, Dashboard.ScanSummary(verified), Result: verified, Done: true);
         var summary = columns.Host(app, rebooted, "   [x] AD DC ", "", "DONE", rebooted.State);

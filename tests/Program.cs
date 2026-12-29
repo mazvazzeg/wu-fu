@@ -78,6 +78,7 @@ static X509Certificate2 Create(string role)
 
 ExclusiveUpdateTests.Run(Check);
 MenuTests.Run(Parse(["--no-config"]), Check);
+SelectionTests.Run(Check);
 PairingTests.Run(Check);
 ProgressTests.Run(Check);
 await WorkPoolTests.Run(Check);
