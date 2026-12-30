@@ -13,14 +13,14 @@ $reparse = [IO.FileAttributes]::ReparsePoint
 # Refuse the whole stage if it contains anything other than known build outputs.
 function Test-WuFuStage([string]$Path) {
     $outputs = @{
-        'wu-fu.Native' = @('wu-fu.exe')
-        'wu-fu.Rda'    = @('wu-fu-rda.exe')
+        'wu-fu.Native' = @('wu-fu.exe', 'wu-fu-sha256sums.txt', 'wu-fu-sha256sums.txt.sig')
+        'wu-fu.Rda'    = @('wu-fu-rda.exe', 'wu-fu-sha256sums.txt', 'wu-fu-sha256sums.txt.sig')
         'dotnet'       = @('components.txt', 'LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT')
     }
     foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
         if ($item.Attributes -band $reparse) { return $false }
         if (!$item.PSIsContainer) {
-            if ($item.Name -notin 'SHA256SUMS.txt', 'wu-fu.conf.SAMPLE', 'wu-fu-prepare-rda.ps1') { return $false }
+            if ($item.Name -notin 'SHA256SUMS.txt', 'wu-fu-sha256sums.txt', 'wu-fu-sha256sums.txt.sig', 'wu-fu.conf.SAMPLE', 'wu-fu-prepare-rda.ps1') { return $false }
             continue
         }
         if (!$outputs.ContainsKey($item.Name)) { return $false }

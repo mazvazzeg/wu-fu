@@ -7,8 +7,23 @@ New-Item -ItemType Directory -Path $directory | Out-Null
 $exe = Join-Path $directory 'wu-fu.exe'
 $config = Join-Path $directory 'wu-fu.conf'
 $alternate = Join-Path $directory 'alternate.conf'
+$proof = @('wu-fu-sha256sums.txt','wu-fu-sha256sums.txt.sig') | ForEach-Object { Join-Path $directory $_ }
 try {
+    foreach ($file in $proof) {
+        Copy-Item -LiteralPath (Join-Path (Split-Path $Controller) (Split-Path -Leaf $file)) -Destination $file
+    }
     Copy-Item -LiteralPath $Controller -Destination $exe
+    $signature = [IO.File]::ReadAllBytes($proof[1])
+    try {
+        $damaged = $signature.Clone()
+        $damaged[0] = $damaged[0] -bxor 1
+        [IO.File]::WriteAllBytes($proof[1], $damaged)
+        $message = (& $exe --no-config --review 2>&1) -join ' '
+        if ($LASTEXITCODE -ne 2 -or $message -notlike '*Invalid WU-FU release signature*') {
+            throw "Startup should reject a modified signature. $message"
+        }
+        Write-Host 'PASS invalid signature rejected before inventory'
+    } finally { [IO.File]::WriteAllBytes($proof[1], $signature) }
     "[group:test]`nhosts=inventory.invalid" | Set-Content -LiteralPath $config -Encoding ascii
     "[group:test]`nhosts=alternate.invalid" | Set-Content -LiteralPath $alternate -Encoding ascii
     function Test-WuFuInventory([string]$Expected, [string[]]$Options) {
@@ -81,6 +96,7 @@ try {
     }
     Write-Host 'PASS sample opens idle'
 } finally {
+    Remove-Item -LiteralPath $proof -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $exe, $config, $alternate -ErrorAction SilentlyContinue
     [IO.Directory]::Delete($directory)
 }

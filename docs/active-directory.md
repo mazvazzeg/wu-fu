@@ -198,7 +198,7 @@ is **2,560 bytes** including headers and line endings. Larger keys are rejected.
 The importer checks the file format and accepts a single OpenSSH private key
 or a PEM key in EC, RSA or PKCS#8 format. Encrypted OpenSSH and encrypted
 PKCS#8 files keep their encryption. WU-FU does not verify or store a passphrase.
-SSH entries are for storage only in 0.1. SSH connections are planned for 0.2.
+SSH entries are for storage only. SSH connections are planned for a later build.
 
 A reference shared by domains and hosts is checked once per interactive
 startup. The prompt appears only for missing entries. If a password changes,
@@ -265,8 +265,8 @@ shows **Enroll first**, compare the name and fingerprint with the target,
 then use **F4 → E** to [enroll](#install-the-rda-without-winrm). WU-FU never
 falls back to WinRM for this mode. **A** checks the agent, **S** scans and
 the usual install and restart commands use the same pinned connection.
-Deployment, automatic upgrade, repair and automatic removal are excluded.
-Use **F4 → V** for agent status and [upgrade or uninstall locally](#upgrade-or-remove-the-rda-without-winrm).
+Use **P** for a [signed upgrade](#signed-agent-upgrades) and **F4 → V** for agent status.
+First installation, repair and removal require local administration.
 
 ## Assessment and deployment
 
@@ -319,7 +319,7 @@ Use `--config FILE` to select another file or `--no-config` for 24 months.
 .\wu-fu.exe --init-controller
 ```
 
-**2. On the target**, copy `wu-fu-rda.exe` and `SHA256SUMS.txt` from the
+**2. On the target**, copy `wu-fu-rda.exe`, `wu-fu-sha256sums.txt` and `wu-fu-sha256sums.txt.sig` from the
 verified release into an administrator-controlled folder. Open PowerShell as
 administrator there. Replace the quoted text with the controller fingerprint
 and `192.0.2.10` with the **controller's source IPv4 address as seen by the target**.
@@ -367,6 +367,34 @@ Scans, installs and restarts use the paired agent directly. Use
 `management=agent` to keep all operations on the agent channel.
 Workgroup discovery is unavailable. Add each standalone host manually.
 
+## Signed agent upgrades
+
+For an existing **0.2 or newer** agent, keep the newer portable files together on
+the controller. Mark a paired host, press **A** to assess, then **P** and **Y**
+to upgrade without scanning. **S** can upgrade before a scan. Both honor
+`auto_upgrade=no` or `--no-upgrade`. The RDA needs no internet connection,
+Windows credentials or WinRM for this transfer. Only the RDA service restarts.
+
+The controller verifies the package and sends the manifest and signature
+over the pinned connection. The installed agent verifies them independently
+against its embedded release keys before accepting any binary. It requires a
+strictly newer version, a bounded length, the exact SHA-256 for the RDA and
+matching executable version metadata. A rejected transfer stops the operation.
+There is no fallback to another transport on signature or channel failure.
+
+The installed agent stages the verified files under `%ProgramFiles%` and runs
+its built-in maintenance procedure. Active jobs, outstanding restart tickets and
+key changes block the upgrade. The service retains the settings, certificates,
+firewall scope and receipt. The controller checks the original pin and exact
+build after reconnecting. If startup fails, the installer attempts to restore
+the previous binary and its matching manifest and signature. If confirmation
+is lost, assess again before retrying. Check `%ProgramFiles%\wu-fu-stage-*\failure.txt`
+on the target for a failed maintenance attempt.
+
+**Coming from 0.1.x?** Those agents lack the signed transfer protocol. A domain
+host can use its existing Kerberos upgrade once. On other hosts perform the
+[local upgrade](#upgrade-in-place) once. A saved pairing remains valid.
+
 ## Upgrade or remove the RDA without WinRM
 
 Finish any scans, installations, pending restarts and recovery work for the
@@ -381,7 +409,7 @@ controller connection or new fingerprints.
 
 ### Upgrade in place
 
-Copy the newer `wu-fu-rda.exe` and its matching `SHA256SUMS.txt` together.
+Copy the newer `wu-fu-rda.exe`, `wu-fu-sha256sums.txt` and `wu-fu-sha256sums.txt.sig` together.
 
 ```powershell
 .\wu-fu-rda.exe --upgrade
@@ -650,12 +678,9 @@ falling back to another account. Only use trusted configuration files.
 ## Remote trust and recovery
 
 AD hosts use Kerberos WinRM over TCP 5985 for automatic enrollment, inspection,
-repair, reset and upgrades. Normal operations use pinned mutual TLS.
-An enrolled agent can be scanned without this credential when no upgrade
-is needed. Use `--no-upgrade` to skip older versions.
-
-The release manifest detects transfer and packaging errors. Obtain
-the package from a trusted source, since the manifest is unsigned.
+repair, reset and legacy upgrades. Normal operations and [signed upgrades](#signed-agent-upgrades)
+use pinned mutual TLS. Use `--no-upgrade` to skip older versions.
+Obtain the initial package from a trusted source.
 
 The persistent `wu-fu-rda` service runs as LocalSystem under
 `%ProgramFiles%\wu-fu-rda`. Enrollment creates a Domain-profile firewall
@@ -681,7 +706,7 @@ Check pending rotations regularly and reconnect offline hosts before expiry.
 | Observation | Action |
 | --- | --- |
 | No local pin | Skip. Use `--inspect` and deploy only when absent. |
-| Trusted, older compatible service | Automatically upgrade through WinRM, retaining settings and keys, then reconnect and check version. `--no-upgrade` skips older agents. |
+| Trusted, older compatible service | Use signed transfer for 0.2+ or Kerberos for legacy domain agents. Reconnect and verify the pin and version. `--no-upgrade` skips older agents. |
 | Current or newer compatible service | Scan without changing it. Never downgrade. |
 | Connection failure, changed certificate, unrecognized service, or unsupported protocol | Skip that host and continue. Inspect before taking action. |
 | Same owner, stopped service, missing binary, lost local agent pin or expired agent certificate | Use `--repair` on one host. It checks owner, known pin, port and address. It reuses valid keys and replaces a lost or expired RDA key. |

@@ -30,7 +30,7 @@ internal static class PairingManager
         Console.Clear();
         Line(0, $" Verifying {host.Address}:{options.Port} via mutual TLS...", ConsoleColor.Cyan);
         var reply = await Remote.EnrollManual(host, options.Port, pin, ct);
-        return new(Readiness.Scan, $"Paired. RDA {reply.Version} verified over mutual TLS.", reply.Version);
+        return new(Remote.NeedsUpgrade(reply) ? Readiness.Upgrade : Readiness.Scan, $"Paired. RDA {reply.Version} verified over mutual TLS.", reply.Version);
     }
 
     internal static AgentPin[] Selected(AgentPin[] entries, int index, HashSet<AgentPin> marks) =>

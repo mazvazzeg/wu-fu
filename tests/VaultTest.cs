@@ -50,7 +50,8 @@ internal static class VaultTest
         Catalog();
         PrivateKeyRoundTrip();
         var host = new Target("sample", "host.example.test", false, [], "test-" + Guid.NewGuid().ToString("N"));
-        var script = string.Join("\n", File.ReadAllLines(@"wu-fu.Native\Modules\Ad\Bootstrap.ps1").Select(line => line.Trim()));
+        var start = Bootstrap.Prepare("Upgrade", host.Credential);
+        var script = Encoding.Unicode.GetString(Convert.FromBase64String(start.ArgumentList[^1]));
         // Run only the credential and transport setup, stopping before any network operation.
         int begin = script.IndexOf("$connection = ", StringComparison.Ordinal);
         int end = script.IndexOf("$session = New-PSSession", StringComparison.Ordinal);
@@ -60,14 +61,8 @@ internal static class VaultTest
             if ($connection.Credential.GetNetworkCredential().Password -cne 'dummy-µ-42') { throw 'Wrong test value' }
             if ($connection.Authentication -ne 'Kerberos' -or $connection.UseSSL) { throw 'Expected Kerberos' }
             """;
-        var start = new ProcessStartInfo
-        {
-            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-            UseShellExecute = false, CreateNoWindow = true,
-            ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(check)) }
-        };
+        start.ArgumentList[^1] = Convert.ToBase64String(Encoding.Unicode.GetBytes(check));
         start.Environment["WF_HOST"] = host.Address;
-        start.Environment["WF_CREDREF"] = host.Credential;
         using var sample = new SecureString();
         foreach (var ch in "dummy-µ-42") sample.AppendChar(ch);
         if (WindowsCredential.Exists(host.Credential!)) throw new Exception("Test reference already exists.");

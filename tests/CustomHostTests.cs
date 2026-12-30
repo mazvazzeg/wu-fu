@@ -48,7 +48,7 @@ internal static class CustomHostTests
             await Reject(() => Remote.Scan(pc, options, Report, default), "No saved pin");
             await Reject(() => Remote.Manage(pc, options, Mode.Inspect, Report, default), "No saved pin");
             await Reject(() => Remote.Manage(pc, options, Mode.Connect, Report, default), "No saved pin");
-            await Reject(() => module.DeployAsync(pc, options, Report, default), Remote.ManualService);
+            await Reject(() => module.DeployAsync(pc, options, Report, default), "No saved pin");
             await Reject(() => Remote.Uninstall(pc, options, Report, default), Remote.ManualService);
             await Reject(() => Bootstrap.Run(pc, options, "Inspect", null, null, default), Remote.ManualService);
             check(true, "agent-only enforces manual enrollment even with deploy_missing and blocks WinRM service operations");

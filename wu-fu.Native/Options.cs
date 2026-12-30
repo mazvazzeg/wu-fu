@@ -138,6 +138,7 @@ internal sealed partial class Options
           --init-controller [--config FILE | --no-config]  Create or show the controller fingerprint.
           --rotate-controller [--config FILE | --no-config]
                         Confirm or resume certificate rotation for ALL saved agent pairings.
+          --verify-release   Verify this controller against the signed manifest.
           --no-upgrade  Skip older agents instead of automatically upgrading them.
         Interactive controller backup (FILE ends in .wufubak, passphrase prompted):
           --backup-controller FILE  Encrypt the controller key, certificate and all pairings.

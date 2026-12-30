@@ -9,6 +9,12 @@ if (args is ["--version"] or ["--help"] or ["-h"])
 }
 try
 {
+    await ReleaseProof.VerifySelf(false);
+    if (args is ["--verify-release"])
+    {
+        Bootstrap.VerifyResources();
+        return 0;
+    }
     if (args is ["--init-controller"] or ["--init-controller", "--no-config"] or ["--init-controller", "--config", _])
     {
         using var controller = Identity.Controller(true, Options.InitialLifetime(args));

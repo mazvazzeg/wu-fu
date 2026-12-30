@@ -6,9 +6,9 @@ WU-FU lets you manage Windows updates for a small business from one computer. Yo
 
 You can install updates on several computers at once while restarting them one at a time. After a domain controller restarts, WU-FU checks that the directory, DNS and replication are working before moving on.
 
-**0.1.5** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
+**0.2.0** · Windows x64 · Self-contained controller and agent · [GPL-3.0-only](LICENSE)
 
-[First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
+[Verify the download](#verify-the-download) · [First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
 
 ## Why WU-FU?
 
@@ -25,7 +25,7 @@ Both programs include .NET 8. Use **64-bit Windows on an Intel or AMD processor*
 
 ### Which Windows versions can I use?
 
-These are the intended targets for WU-FU 0.1.5. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
+These are the intended targets for WU-FU 0.2.0. The release tests used simulated hosts, so try one representative machine before rolling out to a group.
 
 | Windows version (x64) | Install RDA from controller | Install RDA on target | Run WU-FU locally |
 | --- | --- | --- | --- |
@@ -39,22 +39,21 @@ Both installation methods require Windows PowerShell 5.1. Automatic deployment r
 
 **When does deployment happen?** Press **P** to deploy or upgrade the agent on marked computers. To install missing agents automatically during a scan, set `deploy_missing=yes` in `wu-fu.conf`. The default is `no`.
 
-**No WinRM?** [Install and pair the RDA manually](docs/active-directory.md#install-the-rda-without-winrm). You exchange two certificate fingerprints once. After pairing, scans, updates and restarts use the agent connection directly. To [upgrade or remove the agent](docs/active-directory.md#upgrade-or-remove-the-rda-without-winrm), run `wu-fu-rda.exe --upgrade` or `--uninstall` as administrator on the target from a portable release folder.
+**No WinRM?** [Install and pair the RDA manually](docs/active-directory.md#install-the-rda-without-winrm). You exchange two certificate fingerprints once. After pairing, scans, updates and restarts use the agent connection directly. Press **P** to send a signed upgrade to a paired 0.2+ agent. A standalone 0.1.x agent needs [one local upgrade](docs/active-directory.md#upgrade-in-place) first.
 
 **Why is Server 2012 different?** [PowerShell remoting is enabled by default on Server 2012 and later](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_remote_requirements?view=powershell-5.1). WU-FU's deployment script expects Windows PowerShell 5.1 and modern certificate tools. [Server 2012 shipped with PowerShell 3.0 and 2012 R2 with 4.0](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf-overview).
 
 For local use, Microsoft lists 2012 and 2012 R2 under [.NET 8's Extended Security Updates conditions](https://github.com/dotnet/core/blob/main/release-notes/8.0/supported-os.md) and lists an [additional Visual C++ prerequisite](https://learn.microsoft.com/en-us/dotnet/core/install/windows). Neither version has been validated with WU-FU. Server 2003 and 2008 are outside .NET 8's supported Windows versions, even where WinRM is available.
 
+## Verify the download
+
+Download the portable ZIP from [WU-FU releases](https://github.com/mazvazzeg/wu-fu/releases) and extract it in full. Keep both executables together with `wu-fu-sha256sums.txt` and `wu-fu-sha256sums.txt.sig` from the same build.
+
+At startup, the controller and RDA service each verify the digital signature on the checksum file and check their own executable against it. The RDA also verifies upgrades before installing them. If a check fails, stop and replace the package with a fresh download from a trusted source.
+
 ## Try a local scan
 
-Download the **win-x64-portable.zip** asset and its matching **.sha256** file from the GitHub release. Compare the digest before extracting the archive.
-
-```powershell
-Get-FileHash -Algorithm SHA256 .\wu-fu-*-win-x64-portable.zip
-Get-Content .\wu-fu-*-win-x64-portable.zip.sha256
-```
-
-Extract into a folder where only trusted administrators can replace the files. Keep `wu-fu.exe`, `wu-fu-rda.exe` and `SHA256SUMS.txt` together. Neither executable needs a separate .NET installation.
+Neither executable needs a separate .NET installation.
 
 ```powershell
 .\wu-fu.exe --version
@@ -69,11 +68,11 @@ For a standalone computer, press **Insert** in the host tree, enter a stable nam
 
 | Connection from controller | Default | Purpose |
 | --- | --- | --- |
-| WinRM with Kerberos | TCP 5985 | Automatic setup, remote inspection, upgrades and removal. Skip for manual pairing |
-| Paired RDA | TCP 54322 | Scans, installation, progress and restart checks |
+| WinRM with Kerberos | TCP 5985 | Automatic setup, remote service inspection, legacy upgrades and removal. Skip for manual pairing |
+| Paired RDA | TCP 54322 | Signed agent upgrades, scans, installation, progress and restart checks |
 
 1. Run `.\wu-fu.exe --no-config --review`. Press **D** to discover the joined domain with your current Windows identity. For a smaller scope or a named credential, use a [pilot OU](docs/active-directory.md#set-up-a-pilot-ou).
-2. If the computer has no WinRM, [pair it manually](docs/active-directory.md#install-the-rda-without-winrm) first. Mark it with **Space**, then press **A** to assess it. With WinRM available, use **P** if the agent needs deployment or an upgrade. Check the target before confirming.
+2. If the computer has no WinRM, [pair it manually](docs/active-directory.md#install-the-rda-without-winrm) first. Mark it with **Space**, then press **A** to assess it. Use **P** to deploy via Kerberos or upgrade a paired agent. Check the target before confirming.
 3. Press **S** to scan. Highlight the computer and press **Enter** to review its updates.
 4. Mark the desired packages and press **F6** to park them in **HOLD**. Press **F7** to review the queue. Nothing in HOLD starts automatically.
 
@@ -111,9 +110,9 @@ For repeatable patch runs, save host-only plans to scan for new offers each time
 
 ## Scope and defaults
 
-WU-FU 0.1 supports local Windows updates, Active Directory and manually paired standalone hosts. The controller starts idle by default. Scans can upgrade older domain agents unless you use `--no-upgrade`. Agent-only hosts always require local upgrades. Automatic deployment of missing agents, automatic agent removal and unattended email are off by default.
+WU-FU 0.2 supports local Windows updates, Active Directory and manually paired standalone hosts. The controller starts idle by default. Scans can upgrade paired agents unless you use `--no-upgrade` or set `auto_upgrade=no`. Automatic deployment of missing agents, automatic agent removal and unattended email are off by default.
 
-Use a pilot group before broader deployment. Test your recovery procedure and the impact of reboots on dependent services. The controller and agent are unsigned. The checksums help detect file changes, but cannot authenticate the publisher.
+Use a pilot group before broader deployment. Test your recovery procedure and the impact of reboots on dependent services. See [release verification](#verify-the-download) and [signed agent upgrades](docs/active-directory.md#signed-agent-upgrades).
 
 ## License
 

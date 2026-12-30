@@ -134,11 +134,11 @@ internal sealed class ReviewSelection
         Update(Row.FromAssessment(host, outcome));
 
     public Target[] DeploymentTargets() => visible.Where(t => marked.Contains(t.Name) &&
-        !t.Local && !t.AgentOnly && t.SkipReason == null).ToArray();
+        Remote.CanDeploy(t)).ToArray();
 
     public int MarkReady(Readiness readiness)
     {
-        var matches = visible.Where(t => t.SkipReason == null && (!t.AgentOnly || readiness != Readiness.Deploy) &&
+        var matches = visible.Where(t => t.SkipReason == null && (readiness != Readiness.Deploy || Remote.CanDeploy(t)) &&
             Status(t) is { Done: true, Failed: false } row &&
             (row.ReadyFor == readiness || (readiness == Readiness.Deploy && row.ReadyFor == Readiness.Upgrade))).ToArray();
         // Keep existing marks if there are no matches.

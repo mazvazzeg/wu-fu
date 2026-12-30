@@ -148,6 +148,7 @@ try {
         $update.Hash = 'expected'
         $update.Version = '0.1.0.2'
         $calls = [Collections.Generic.List[string]]::new()
+        $proofCopies = [Collections.Generic.List[string]]::new()
         $failStart = $false
         $binary = "$env:ProgramFiles\wu-fu-rda\wu-fu-rda.exe"
         function Get-ChildItem { $cert }
@@ -161,6 +162,7 @@ try {
         function Copy-Item {
             param($LiteralPath,$Destination)
             if ($Destination -eq $binary) { $calls.Add([IO.Path]::GetFileName($LiteralPath)) }
+            elseif ($Destination -like '*\wu-fu-sha256sums.txt*') { $proofCopies.Add([IO.Path]::GetFileName($LiteralPath)) }
             elseif ($Destination -notin 'C:\stage\previous.exe','C:\stage\previous.json') { throw 'Unexpected target' }
         }
         function Stop-Service { $calls.Add('stop') }
@@ -173,19 +175,38 @@ try {
             try { & $upgrade $update 'C:\stage'; throw 'Busy RDA was stopped' }
             catch { if ($_.Exception.Message -notlike 'RDA busy*' -or $calls.Count) { throw } }
         } finally { $lock.Dispose() }
+        $proofCopies.Clear()
         $result = & $upgrade $update 'C:\stage'
         if ($result -ne $agentPin -or ($calls -join ',') -ne 'stop,wu-fu-rda.exe,start') { throw "Unexpected upgrade $result $calls" }
+        if (($proofCopies -join ',') -ne 'wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig') { throw 'Missing release proofs' }
+        $proofCopies.Clear()
         $calls.Clear()
         $failStart = $true
         try { & $upgrade $update 'C:\stage'; throw 'Expected upgrade failure' }
         catch {
-            if ($_.Exception.Message -ne 'Simulated startup failure' -or
+            if (($proofCopies | Select-Object -Last 2) -join ',' -ne 'wu-fu-sha256sums.txt.old,wu-fu-sha256sums.txt.sig.old' -or $_.Exception.Message -ne 'Simulated startup failure' -or
                 ($calls -join ',') -ne 'stop,wu-fu-rda.exe,start,previous.exe,start') { throw }
         }
         $calls.Clear()
         $version = $update.Version
         if ((& $upgrade $update 'C:\stage') -ne 'Current' -or $calls.Count) { throw 'Current build was replaced' }
         Write-Output 'PASS simulated local upgrade, active job protection, preserved pairing, rollback and repeat'
+
+        # A domain 0.1.5 installation has no signed manifest or signature to back up.
+        function Test-Path { param($LiteralPath); $LiteralPath -notlike '*\wu-fu-sha256sums.txt*' }
+        $version = '0.1.5.85'
+        $update.Version = '0.2.0.91'
+        $update.Local = $false
+        $failStart = $false
+        $proofCopies.Clear()
+        $null = & $upgrade $update $null
+        if ($calls.Count -or $proofCopies.Count) { throw 'Upgrade preflight changed the legacy service' }
+        $result = & $upgrade $update 'C:\stage'
+        if ($result -ne $agentPin -or ($calls -join ',') -ne 'stop,wu-fu-rda.exe,start' -or
+            ($proofCopies -join ',') -ne 'wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig') {
+            throw 'Legacy domain upgrade did not retain the pairing and install the new signed files'
+        }
+        Write-Output 'PASS simulated domain upgrade from 0.1.5 without installed signature files'
     }
 } finally { [IO.File]::Delete($guardFile) }
 
@@ -204,10 +225,24 @@ function Remove-NetFirewallRule { $script:removed.Add('rule') }
 function Remove-Item { param($LiteralPath,[switch]$Force); $script:removed.Add([IO.Path]::GetFileName($LiteralPath)) }
 $mock = [scriptblock]::Create($check.ToString().Replace('[IO.Directory]::Delete($dir)', 'throw "Unexpected directory deletion"'))
 $result = & $mock $request $null
-if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,wu-fu-rda.exe,install.receipt,install.receipt.tmp,agent.json') {
+if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,agent.json') {
     throw "Unexpected uninstall $result $removed"
 }
 Write-Output 'PASS simulated paired removal preserves other files'
+
+& {
+    $script:present = $true
+    $removed.Clear()
+    $version = '0.1.5.85'
+    function Test-Path { param($LiteralPath); $LiteralPath -notlike '*\wu-fu-sha256sums.txt*' }
+    function Copy-Item { throw 'Uninstall must not stage a package' }
+    function Get-FileHash { throw 'Uninstall must not hash an update package' }
+    $result = & $mock $request $null
+    if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,wu-fu-rda.exe,install.receipt,install.receipt.tmp,agent.json') {
+        throw "Unexpected legacy removal $result $removed"
+    }
+    Write-Output 'PASS simulated paired domain removal of 0.1.5 without a replacement package'
+}
 
 # The local path also removes the matching machine certificate and private key.
 $guardFile = [IO.Path]::GetTempFileName()
@@ -232,7 +267,7 @@ try {
     }
     $localRemove = [scriptblock]::Create($mock.ToString().Replace('[IO.File]::Open($settings,', '[IO.File]::Open($guardFile,'))
     $result = & $localRemove $request $null
-    if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,TESTKEY,wu-fu-rda.exe,install.receipt,install.receipt.tmp,agent.json') {
+    if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,TESTKEY,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,agent.json') {
         throw "Unexpected local uninstall $result $removed"
     }
     Write-Output 'PASS simulated local removal deletes only the paired certificate and agent resources'

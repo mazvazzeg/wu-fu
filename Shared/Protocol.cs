@@ -62,12 +62,14 @@ internal sealed record BootMarker(string Time, Guid Agent);
 internal sealed record Reply(string Version, int Protocol = 1, ScanResult? Result = null, string? Error = null,
     BootMarker? Boot = null, string? Progress = null, bool Scheduled = false,
     MachineRole? Role = null, DcHealth? Health = null, bool Busy = false, string? WindowsVersion = null,
-    string? WindowsRelease = null, bool CanRotate = false, string? RotationPin = null, bool CanRenew = false)
+    string? WindowsRelease = null, bool CanRotate = false, string? RotationPin = null, bool CanRenew = false,
+    bool CanUpgrade = false, bool Upgrading = false)
 {
     [JsonIgnore] internal DateTime? PeerExpiryUtc { get; init; }
 }
 internal sealed record Settings(string Owner, string Agent, int Port, string Address, bool PrivateFirewall = false);
 
+[JsonSerializable(typeof(ReleaseProof))]
 [JsonSerializable(typeof(Request))]
 [JsonSerializable(typeof(Reply))]
 [JsonSerializable(typeof(Settings))]

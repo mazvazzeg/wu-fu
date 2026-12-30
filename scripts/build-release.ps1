@@ -1,3 +1,5 @@
+#requires -Version 7.5
+using namespace System.Security.Cryptography
 [CmdletBinding(DefaultParameterSetName = 'Next')]
 param(
     [Parameter(ParameterSetName = 'Next')]
@@ -7,7 +9,9 @@ param(
     [Parameter(ParameterSetName = 'Rebuild', Mandatory)]
     [switch]$Rebuild,
     [switch]$NoRestore,
-    [switch]$SkipTestCopy
+    [switch]$SkipTestCopy,
+    [string]$SigningKey = 'wu-fu-release-3',
+    [switch]$TestSigning
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,8 +31,25 @@ $date = $stamp.BuildDate
 $baseName = "wu-fu-$version+$date.$number-win-x64-portable"
 $release = Join-Path $root 'artifacts\release'
 $stage = Join-Path $root "artifacts\stage\$baseName"
-New-Item -ItemType Directory -Force -Path $release, $stage | Out-Null
 
+$trust = Join-Path $root 'Shared\ReleaseKeys.txt'
+if ($TestSigning) {
+    if (!$SkipTestCopy -or !$Rebuild) { throw 'TestSigning requires -Rebuild -SkipTestCopy.' }
+    $stage = Join-Path $root "artifacts\test-signing\$baseName"
+    $release = Join-Path $root 'artifacts\test-signing'
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    $signer = [ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    $trust = Join-Path $stage 'test-public.txt'
+    [Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo()) | Set-Content -LiteralPath $trust -Encoding ascii
+} else {
+    . (Join-Path $PSScriptRoot 'release-keys.ps1')
+    $signer = Open-WuFuReleaseSigner $SigningKey
+    if ([Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo()) -cnotin @(Get-Content -LiteralPath $trust)) {
+        throw 'Signing key is not in Shared\ReleaseKeys.txt.'
+    }
+}
+
+New-Item -ItemType Directory -Force -Path $release, $stage | Out-Null
 function Publish-WuFuExecutable {
     param([string]$Project, [string]$Name, [string]$Suffix)
 
@@ -37,7 +58,7 @@ function Publish-WuFuExecutable {
     $publishArgs = @(
         'publish', $projectPath, '-c', 'Release', '-r', 'win-x64',
         '--self-contained', 'true', '-o', $output,
-        "-p:Version=$version", "-p:BuildDate=$date", "-p:BuildNumber=$number"
+        "-p:ReleaseTrustFile=$trust", "-p:Version=$version", "-p:BuildDate=$date", "-p:BuildNumber=$number"
     )
     if ($NoRestore) { $publishArgs += '--no-restore' }
     & dotnet @publishArgs
@@ -61,10 +82,22 @@ Publish-WuFuExecutable 'wu-fu.Rda' 'wu-fu-rda.exe' '-rda'
 
 $controller = Join-Path $stage 'wu-fu.Native\wu-fu.exe'
 $agent = Join-Path $stage 'wu-fu.Rda\wu-fu-rda.exe'
-$checksums = Join-Path $stage 'SHA256SUMS.txt'
-Get-FileHash -LiteralPath $controller, $agent -Algorithm SHA256 |
-    ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
-    Set-Content -LiteralPath $checksums -Encoding ascii
+$checksums = Join-Path $stage 'wu-fu-sha256sums.txt'
+$signature = "$checksums.sig"
+$lines = @("# WU-FU $version.$number win-x64 $((Get-Item -LiteralPath $agent).Length)")
+$lines += Get-FileHash -LiteralPath $controller, $agent -Algorithm SHA256 |
+    ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" }
+$manifest = [Text.Encoding]::ASCII.GetBytes(($lines -join [char]10) + [char]10)
+[IO.File]::WriteAllBytes($checksums, $manifest)
+try {
+    $signed = $signer.SignData($manifest, [HashAlgorithmName]::SHA256, [DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
+    [IO.File]::WriteAllBytes($signature, $signed)
+} finally { $signer.Dispose() }
+foreach ($binary in $controller, $agent) {
+    Copy-Item -LiteralPath $checksums, $signature -Destination (Split-Path -Parent $binary) -Force
+    & $binary --verify-release
+    if ($LASTEXITCODE) { throw "Embedded release verification failed for $binary" }
+}
 
 $archive = Join-Path $release "$baseName.zip"
 $sample = Join-Path $stage 'wu-fu.conf.SAMPLE'
@@ -96,13 +129,14 @@ foreach ($file in 'LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT') {
 $packages | Set-Content -LiteralPath (Join-Path $notices 'components.txt') -Encoding ascii
 $docs = 'README.md','CHANGELOG.md','LICENSE','SECURITY.md','CONTRIBUTING.md','ROADMAP.md','docs' |
     ForEach-Object { Join-Path $root $_ }
-$payload = @($controller, $agent, $checksums, $sample, $notices) + $docs
+$payload = @($controller, $agent, $checksums, $signature, $sample, $notices) + $docs
 Compress-Archive -LiteralPath $payload -DestinationPath $archive -Force
 $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 "$digest  $baseName.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
-& (Join-Path $root 'tests\Release.ps1') -Archive $archive -Stamp "$version+$date.$number"
+& (Join-Path $root 'tests\Release.ps1') -Archive $archive -Stamp "$version+$date.$number" -TrustFile $trust
 if (!$Rebuild) { $document.Save($versionPath) }
 Write-Host "Created $archive"
+if ($TestSigning) { return }
 if (!$SkipTestCopy) { & (Join-Path $PSScriptRoot 'copy-test-build.ps1') -Stage $stage }
 try {
     & (Join-Path $PSScriptRoot 'cleanup-builds.ps1')

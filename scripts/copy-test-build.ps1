@@ -5,25 +5,25 @@ $destination = 'C:\utils'
 $controller = Join-Path $Stage 'wu-fu.Native\wu-fu.exe'
 $agent = Join-Path $Stage 'wu-fu.Rda\wu-fu-rda.exe'
 $sample = Join-Path $Stage 'wu-fu.conf.SAMPLE'
-$checksums = Join-Path $Stage 'SHA256SUMS.txt'
-$existing = Join-Path $destination 'SHA256SUMS.txt'
-
-# The deployment client expects this exact filename. Other tools may use it too.
-if (Test-Path -LiteralPath $existing) {
-    $lines = @(Get-Content -LiteralPath $existing)
-    if ($lines.Count -ne 2 -or $lines[0] -notmatch '^[0-9a-f]{64}  wu-fu\.exe$' -or
-        $lines[1] -notmatch '^[0-9a-f]{64}  wu-fu-rda\.exe$') {
-        throw "Refusing to overwrite an unrelated checksum file at $existing"
-    }
-}
-
+$checksums = Join-Path $Stage 'wu-fu-sha256sums.txt'
+$signature = "$checksums.sig"
 $files = Get-FileHash -LiteralPath $controller, $agent -Algorithm SHA256
 $expected = @($files | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" })
-if (Compare-Object $expected (Get-Content -LiteralPath $checksums)) {
+if (Compare-Object $expected (Get-Content -LiteralPath $checksums | Select-Object -Skip 1)) {
     throw 'Staged executables do not match the release checksums.'
 }
+foreach ($binary in $controller, $agent) {
+    foreach ($file in $checksums,$signature) {
+        $sidecar = Join-Path (Split-Path $binary) (Split-Path -Leaf $file)
+        if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $sidecar).Hash) {
+            throw 'Test copy sidecars differ from verified release.'
+        }
+    }
+    & $binary --verify-release
+    if ($LASTEXITCODE) { throw 'Release verification failed.' }
+}
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
-$files += Get-FileHash -LiteralPath $sample, $checksums -Algorithm SHA256
+$files += Get-FileHash -LiteralPath $sample, $checksums, $signature -Algorithm SHA256
 foreach ($file in $files) {
     $path = Join-Path $destination ([IO.Path]::GetFileName($file.Path))
     try {

@@ -7,8 +7,17 @@ namespace WuFu.Native;
 
 internal static class Remote
 {
-    internal const string ManualService = "Agent only. Manage the RDA locally with wu-fu-rda.exe --install, --upgrade or --uninstall.";
-    private const string ManualUpgrade = "Upgrade locally with wu-fu-rda.exe --upgrade, then reassess.";
+    internal const string ManualService = "Agent only. Install or remove locally. Use P to upgrade a paired 0.2+ RDA.";
+    internal const string ManualUpgrade = "Upgrade locally with wu-fu-rda.exe --upgrade, then reassess.";
+    internal static bool CanDeploy(Target host)
+    {
+        if (host.Local || host.SkipReason != null) return false;
+        if (!host.AgentOnly) return true;
+        try { return Identity.Known(host.Name) != null; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException)
+        { return false; } // Assessment reports unreadable pins.
+    }
+
     private static string MissingPin(Target host) => $"No saved pin for {host.Name}. Use Manage host (F4) then Enroll (E) with the RDA fingerprint.";
     internal sealed class IdentityFailure() : AuthenticationException("RDA certificate rejected. Check the pin, validity and server role.");
     private static bool Transient(Exception ex) =>
@@ -43,7 +52,8 @@ internal static class Remote
     public static async Task<Reply> Request(string host, int port, X509Certificate2 controller, string pin,
         string action, CancellationToken ct, UpdateRoute? route = null, PatchId? update = null,
         PatchId[]? updates = null, bool restart = false, Action<string>? progress = null, Guid? ticket = null,
-        Guid? operation = null, RestorePolicy restore = RestorePolicy.Off, string? rotationPin = null, int? lifetimeMonths = null)
+        Guid? operation = null, RestorePolicy restore = RestorePolicy.Off, string? rotationPin = null, int? lifetimeMonths = null,
+        ReleaseProof? package = null, Stream? binary = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -71,6 +81,16 @@ internal static class Remote
             if (request.ValidOperation)
                 timeout.CancelAfter(TimeSpan.FromMinutes(request.Installing ? 181 : 31));
             await Protocol.Send(tls, request, Wire.Default.Request, timeout.Token);
+            if (action == "upgrade-rda" && package != null && binary != null)
+            {
+                timeout.CancelAfter(TimeSpan.FromMinutes(5));
+                await Protocol.Send(tls, package, Wire.Default.ReleaseProof, timeout.Token);
+                var ready = await Protocol.Read(tls, Wire.Default.Reply, 4096, timeout.Token);
+                if (ready.Error != null) return ready;
+                if (ready.Protocol != 1 || ready.Progress != "send-rda")
+                    throw new InvalidDataException("Agent did not authorize a signed transfer.");
+                await binary.CopyToAsync(tls, timeout.Token);
+            }
             while (true)
             {
                 var response = await Protocol.Read(tls, Wire.Default.Reply, 8 * 1024 * 1024, timeout.Token);
@@ -110,7 +130,7 @@ internal static class Remote
         if (known != null && !string.Equals(known, pin, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The saved RDA fingerprint differs. Verify the host and existing pairing before recovery.");
         var status = await Request(address, port, controller, pin, "status", ct);
-        if (NeedsUpgrade(status)) throw new InvalidOperationException("RDA is older than this controller. " + ManualUpgrade);
+        if (NeedsUpgrade(status) && !status.CanUpgrade) throw new InvalidOperationException("RDA is older than this controller. " + ManualUpgrade);
         return status;
     }
 
@@ -557,10 +577,12 @@ internal static class Remote
             await AssessRole(host, options.Port, controller, expected!, status, report, limit.Token);
             if (older)
             {
-                if (host.AgentOnly) return new(Readiness.Upgrade, ManualUpgrade, status.Version);
+                if (host.AgentOnly && !status.CanUpgrade) return new(Readiness.Upgrade, ManualUpgrade, status.Version);
+                if (!status.CanUpgrade && Version.Parse(status.Version) >= new Version(0, 2, 0, 0))
+                    throw new InvalidOperationException("Signed upgrade unavailable. Check the installed agent.");
                 if (options.NoUpgrade) throw new InvalidOperationException("Verified. Agent upgrade required but disabled.");
                 await Bootstrap.VerifyPackage(limit.Token);
-                return new(Readiness.Upgrade, "Verified. Agent upgrade required.", status.Version);
+                return new(Readiness.Upgrade, status.CanUpgrade ? "Signed upgrade available over paired RDA." : "Kerberos upgrade required.", status.Version);
             }
             return known == null ? new(Readiness.Pair, "Verified. Ready to pair.", status.Version)
                 : new(Readiness.Scan, "Verified. Ready to scan.", status.Version);
@@ -662,6 +684,28 @@ internal static class Remote
         }
     }
 
+    private static async Task<Reply> AfterUpgrade(Target host, int port, X509Certificate2 controller, string pin, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromMinutes(3));
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(1000, limit.Token);
+                Reply status;
+                try { status = await Request(host.Address, port, controller, pin, "status", limit.Token); }
+                catch (Exception ex) when (Transient(ex)) { continue; }
+                if (status.Upgrading) continue;
+                if (NeedsUpgrade(status))
+                    throw new InvalidDataException("Previous RDA still active. Check the upgrade failure log in Program Files\\wu-fu-stage-*.");
+                return status;
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        { throw new TimeoutException("RDA upgrade not confirmed. Reassess before retrying."); }
+    }
+
     // Both ordinary upgrades and pre-rotation upgrades must verify the exact
     // build over the original pairing before any subsequent agent operation.
     internal static Task<Reply> UpgradeAgent(Target host, Options options, Reply status, X509Certificate2 controller,
@@ -669,7 +713,26 @@ internal static class Remote
         EnsureVersion(status, options.NoUpgrade, async () =>
         {
             if (status.Busy) throw new InvalidOperationException("Agent busy or awaiting restart. Upgrade deferred.");
-            report($"Upgrading RDA {status.Version} to {Build.FileVersion} via Kerberos", status.Version);
+            if (status.CanUpgrade)
+            {
+                report($"Sending signed RDA {Build.FileVersion} over mutual TLS", status.Version);
+                var proof = ReleaseProof.Read(AppContext.BaseDirectory);
+                var manifest = proof.Verify();
+                if (manifest.Version != Build.AgentVersion) throw new InvalidDataException("Matching signed release required.");
+                string path = Path.Combine(AppContext.BaseDirectory, "wu-fu-rda.exe");
+                using var binary = File.OpenRead(path);
+                await manifest.CheckFile(path, true, ct);
+                var accepted = await Request(host.Address, options.Port, controller, agent, "upgrade-rda", ct,
+                    package: proof, binary: binary);
+                if (accepted.Error != null || !accepted.Upgrading || accepted.Protocol != 1 || accepted.Version != status.Version)
+                    throw new InvalidDataException(accepted.Error ?? "Unexpected upgrade response. Reassess the agent.");
+                report("Package accepted. Waiting for the paired RDA to restart.", status.Version);
+                return await AfterUpgrade(host, options.Port, controller, agent, ct);
+            }
+            if (host.AgentOnly) throw new InvalidOperationException(ManualUpgrade);
+            if (Version.Parse(status.Version) >= new Version(0, 2, 0, 0))
+                throw new InvalidOperationException("Signed upgrade unavailable. Check the installed agent.");
+            report($"Upgrading legacy RDA {status.Version} to {Build.FileVersion} via Kerberos", status.Version);
             var verified = await apply(Protocol.Pin(controller), agent);
             if (!Protocol.IsPin(verified) || verified != agent)
                 throw new InvalidDataException("Agent identity changed during upgrade.");
@@ -680,7 +743,7 @@ internal static class Remote
         Action<string, string?> report, CancellationToken ct)
     {
         if (host.SkipReason != null) throw new InvalidOperationException(host.SkipReason);
-        if (host.AgentOnly && mode is Mode.Deploy or Mode.Repair or Mode.Reset)
+        if (host.AgentOnly && mode is Mode.Repair or Mode.Reset)
             throw new InvalidOperationException(ManualService);
         if (mode == Mode.Inspect && !host.AgentOnly)
         {
@@ -708,7 +771,7 @@ internal static class Remote
             return updated;
         }
         if (pin != null && mode != Mode.Repair)
-            pin = await CertificateRenewal.BeforeWork(host, options, ct, !host.AgentOnly && (deploying || scan) ? UpgradeBeforeRotation : null);
+            pin = await CertificateRenewal.BeforeWork(host, options, ct, deploying || scan ? UpgradeBeforeRotation : null);
         bool changed = mode is Mode.Reset or Mode.Repair || pin == null;
         if (pin == null && mode == Mode.Scan)
             throw new InvalidOperationException("No trusted agent pin. Use --inspect, then --deploy or --repair.");
@@ -738,7 +801,6 @@ internal static class Remote
         if (changed) Identity.Remember(host.Name, pin!);
         if (older && (scan || deploying))
         {
-            if (host.AgentOnly) throw new InvalidOperationException(ManualUpgrade);
             status = await UpgradeAgent(host, options, status, controller, pin!, ApplyUpgrade, report, ct);
             host.RecordVersions(status);
         }

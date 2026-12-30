@@ -26,4 +26,10 @@
     <InformationalVersion>$(Version)+$(BuildStamp)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <PropertyGroup>
+    <ReleaseTrustFile Condition="'$(ReleaseTrustFile)' == ''">$(MSBuildThisFileDirectory)Shared\ReleaseKeys.txt</ReleaseTrustFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(ReleaseTrustFile)" LogicalName="ReleaseKeys.txt" />
+  </ItemGroup>
 </Project>

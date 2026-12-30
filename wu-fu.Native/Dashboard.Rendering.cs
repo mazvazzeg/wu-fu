@@ -97,7 +97,7 @@ internal static partial class Dashboard
             Readiness.Scan => ("Ready to scan", ConsoleColor.Green),
             Readiness.Deploy => ("Ready to deploy", ConsoleColor.Cyan),
             Readiness.Pair => (row.Host.AgentOnly ? "Enroll first (F4, E)" : "Pair required", ConsoleColor.Yellow),
-            Readiness.Upgrade => (row.Host.AgentOnly ? "Upgrade locally" : "Upgrade required", ConsoleColor.Yellow),
+            Readiness.Upgrade => (row.State.Contains(Remote.ManualUpgrade, StringComparison.Ordinal) ? "Upgrade locally" : "Upgrade required", ConsoleColor.Yellow),
             _ => (row.State, ConsoleColor.Gray)
         };
     }

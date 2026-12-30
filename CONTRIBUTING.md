@@ -1,6 +1,6 @@
 # Contributing to WU-FU
 
-Use Windows x64, the .NET 8 SDK (8.0.4xx) and PowerShell 7. Windows PowerShell 5.1 is used by the enrollment tests. Run the following from the repository root.
+Use Windows x64, the .NET 8 SDK (8.0.4xx) and PowerShell 7.5 or later. Windows PowerShell 5.1 is used by the enrollment tests. Run the following from the repository root.
 
 ## Build and test
 
@@ -10,8 +10,8 @@ dotnet run --project .\tests\Tests.csproj -c Release
 powershell.exe -NoProfile -File .\tests\Enrollment.ps1
 powershell.exe -NoProfile -File .\tests\WorkstationGpo.ps1
 .\tests\Retention.ps1
-.\scripts\build-release.ps1 -Rebuild -SkipTestCopy
-$exe = Get-ChildItem .\artifacts\stage -Recurse -Filter wu-fu.exe |
+.\scripts\build-release.ps1 -Rebuild -SkipTestCopy -TestSigning
+$exe = Get-ChildItem .\artifacts\test-signing -Recurse -Filter wu-fu.exe |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 .\tests\Config.ps1 -Controller $exe.FullName
 ```
@@ -21,6 +21,12 @@ The test project is a console harness. A failed assertion exits with an error. I
 ```powershell
 dotnet run --project .\tests\Tests.csproj -c Release -- --test-credential
 ```
+
+For a signed release, copy the matching `wu-fu-rda.exe`, manifest and signature into
+the test output directory (`tests\bin\Release\net8.0-windows\win-x64`), then run
+`dotnet run --project .\tests\Tests.csproj -c Release -- --test-upgrade-package`.
+This transfers the actual RDA over local mutual TLS, simulates a service restart
+and checks that the controller reconnects to the pinned identity.
 
 For changes to deployment or reboot handling, also test in an isolated domain with disposable machines. Include a controller, member computer and, where applicable, two DCs. Verify pairing, upgrade, one complete update cycle, a failed health check, recovery after interruption and agent removal. Do not include real inventory, credential references, private keys or unredacted logs in a pull request.
 
@@ -55,12 +61,12 @@ The build produces self-contained, compressed single-file executables. Trimming 
 
 | Command | Result |
 | --- | --- |
-| `.\scripts\build-release.ps1 -Version 0.1.0` | Publish the next rolling build with today's local date |
+| `.\scripts\build-release.ps1 -Version 0.2.0` | Publish the next rolling build with today's local date |
 | `.\scripts\build-release.ps1 -Rebuild` | Package the stamp in `Version.props` without incrementing it |
 | Add `-NoRestore` | Use an existing restore for the same SDK and runtime |
 | Add `-SkipTestCopy` | Leave the local test folder untouched |
 
-By default, the script refreshes **C:\utils** after verification. It overwrites the controller, RDA, sample and WU-FU checksum file. An existing `wu-fu.conf` is preserved. Use `-SkipTestCopy` on shared machines and in CI.
+By default, the script refreshes **C:\utils** after verification. It overwrites the controller, RDA, sample, signed WU-FU manifest and signature. An existing `wu-fu.conf` is preserved. Use `-SkipTestCopy` on shared machines and in CI.
 
 After a successful release build, including `-Rebuild`, the script keeps the five highest rolling build numbers in each of `artifacts\release` and `artifacts\stage`. Source ZIPs and checksums expire with their matching portable ZIP. Preview the cleanup with `.\scripts\cleanup-builds.ps1 -WhatIf`. Ordinary `dotnet build` runs leave release artifacts alone.
 
@@ -68,8 +74,8 @@ Keep the final ZIPs, checksums and release notes for each GitHub release under *
 
 1. Run the checks above. Update [the changelog](CHANGELOG.md). Run one release build at a time.
 2. Review the new stamp in `Version.props`. The two banners share the date and rolling number. The agent adds `-rda` before the plus sign. File versions use the build number as the fourth component.
-3. Review the source diff and commit the exact release sources including the stamp. Tag that commit `v0.1.0` for version 0.1.0. Keep private deployment files out of the repository.
+3. Review the source diff and commit the exact release sources including the stamp. Tag that commit `0.2.0` for version 0.2.0. Keep private deployment files out of the repository.
 4. In GitHub Releases, create a draft from the tag and copy the matching changelog section. Attach the matching portable ZIP and its `.zip.sha256` file from `artifacts\release`. Provide the matching source archive alongside the binaries and verify its contents.
-5. Check the digest, launch the extracted binaries with `--version`, and complete the lab checks before publishing. The Windows workflow verifies a rebuild and never publishes or pushes a tag.
+5. Check the ZIP digest, run each extracted executable with `--verify-release` and `--version`, and complete the lab checks before publishing. The Windows workflow verifies a rebuild and never publishes or pushes a tag.
 
 Please submit contributions under the project's [GPL-3.0-only license](LICENSE).

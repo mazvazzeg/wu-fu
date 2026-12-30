@@ -30,9 +30,11 @@ jobs:
         run: .\tests\WorkstationGpo.ps1
       - name: Check artifact retention in a temporary directory
         run: .\tests\Retention.ps1
+      - name: Test release key backup using disposable keys
+        run: .\tests\ReleaseKeys.ps1
       - name: Package and verify recorded release
-        run: .\scripts\build-release.ps1 -Rebuild -NoRestore -SkipTestCopy
+        run: .\scripts\build-release.ps1 -Rebuild -NoRestore -SkipTestCopy -TestSigning
       - name: Verify published controller configuration
         run: |
-          $controller = Get-ChildItem .\artifacts\stage -Filter wu-fu.exe -Recurse -File
+          $controller = Get-ChildItem .\artifacts\test-signing -Filter wu-fu.exe -Recurse -File
           .\tests\Config.ps1 -Controller $controller.FullName

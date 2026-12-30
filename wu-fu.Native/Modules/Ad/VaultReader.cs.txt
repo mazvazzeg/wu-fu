@@ -1,0 +1,40 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Security;
+public static class WuFuVault {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Entry {
+        public uint Flags, Type;
+        public IntPtr Target, Comment;
+        public long Written;
+        public int Size;
+        public IntPtr Blob;
+        public uint Persist, Count;
+        public IntPtr Attributes, Alias, User;
+    }
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern bool CredReadW(string target, uint type, uint flags, out IntPtr entry);
+    [DllImport("advapi32.dll")]
+    static extern void CredFree(IntPtr entry);
+    public static SecureString Read(string name, out string user) {
+        IntPtr p;
+        if (!CredReadW("wu-fu/" + name, 1, 0, out p))
+            throw new InvalidOperationException("Cannot read Generic Credential wu-fu/" + name + ". Save it with K in the host menu. Windows error " + Marshal.GetLastWin32Error());
+        try {
+            Entry c = (Entry)Marshal.PtrToStructure(p, typeof(Entry));
+            user = Marshal.PtrToStringUni(c.User);
+            if (String.IsNullOrWhiteSpace(user) || c.Size < 2 || c.Size > 2560 || c.Size % 2 != 0)
+                throw new InvalidOperationException("Invalid Windows credential.");
+            var password = new SecureString();
+            for (int i=0; i<c.Size; i+=2) {
+                char ch = (char)Marshal.ReadInt16(c.Blob, i);
+                if (ch == 0 && i == c.Size - 2) break;
+                if (ch == 0) throw new InvalidOperationException("Invalid Windows credential format.");
+                password.AppendChar(ch);
+            }
+            if (password.Length == 0) throw new InvalidOperationException("Empty Windows credential.");
+            password.MakeReadOnly();
+            return password;
+        } finally { CredFree(p); }
+    }
+}

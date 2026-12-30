@@ -41,7 +41,11 @@ internal static class LocalResume
             throw new UnauthorizedAccessException("Unexpected local continuation folder permissions.");
         using var source = File.OpenRead(Environment.ProcessPath!);
         var hash = SHA256.HashData(source);
-        string path = Path.Combine(folder.FullName, $"wu-fu-{Convert.ToHexString(hash)}.exe");
+        // Keep the proof with this build, even if a different task is already registered.
+        var cache = folder.CreateSubdirectory(Convert.ToHexString(hash));
+        if (cache.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException("Unexpected local continuation path.");
+        string path = Path.Combine(cache.FullName, "wu-fu.exe");
         if (!File.Exists(path))
         {
             source.Position = 0;
@@ -51,6 +55,8 @@ internal static class LocalResume
         using var copy = File.OpenRead(path);
         if (!SHA256.HashData(copy).SequenceEqual(hash))
             throw new InvalidDataException("Local continuation executable verification failed.");
+        foreach (var name in new[] { ReleaseProof.Name, ReleaseProof.SignatureName })
+            File.Copy(Path.Combine(AppContext.BaseDirectory, name), Path.Combine(cache.FullName, name), true);
         return path;
     }
 

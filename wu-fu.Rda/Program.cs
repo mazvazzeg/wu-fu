@@ -11,6 +11,11 @@ if (args is ["--service"])
 }
 Console.WriteLine(Build.Banner);
 if (args is ["--version"]) return 0;
+if (args is ["--verify-release"])
+{
+    try { await ReleaseProof.VerifySelf(true); return 0; }
+    catch (Exception e) { Console.Error.WriteLine(e.Message); return 2; }
+}
 if (args is ["--install", ..] or ["--show-pin" or "--upgrade" or "--uninstall"])
 {
     try { await LocalInstall.Run(args); return 0; }
@@ -28,6 +33,7 @@ internal sealed class AgentService : ServiceBase
 
     protected override void OnStart(string[] args)
     {
+        ReleaseProof.VerifySelf(true).GetAwaiter().GetResult();
         var path = Path.Combine(AppContext.BaseDirectory, "agent.json");
         var config = JsonSerializer.Deserialize(File.ReadAllText(path), Wire.Default.Settings)
             ?? throw new InvalidDataException("Missing agent settings.");
@@ -37,7 +43,7 @@ internal sealed class AgentService : ServiceBase
         lifetime = new();
         var server = new AgentServer(certificate!, config.Owner, WindowsUpdate.Run, WindowsRestart.Schedule,
             receipts: new ReceiptStore(Path.Combine(AppContext.BaseDirectory, "install.receipt")), settingsPath: path,
-            agentKeys: new AgentCertificates(StoreLocation.LocalMachine));
+            agentKeys: new AgentCertificates(StoreLocation.LocalMachine), upgrades: AgentUpgrade.Installed());
         listener = server.Start(System.Net.IPAddress.Any, config.Port, lifetime.Token);
         _ = listener.ContinueWith(_ => { ExitCode = 1; Stop(); }, TaskContinuationOptions.OnlyOnFaulted);
     }

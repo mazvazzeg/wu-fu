@@ -21,6 +21,10 @@ try {
         $dir = Join-Path $stage $base
         New-Item -ItemType Directory -Path (Join-Path $dir 'wu-fu.Native') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $dir 'wu-fu.Native\wu-fu.exe') -Value 'test'
+        foreach ($file in 'wu-fu-sha256sums.txt','wu-fu-sha256sums.txt.sig') {
+            Set-Content -LiteralPath (Join-Path $dir $file) -Value 'test'
+            Set-Content -LiteralPath (Join-Path $dir "wu-fu.Native\$file") -Value 'test'
+        }
         foreach ($suffix in 'win-x64-portable.zip','win-x64-portable.zip.sha256','source.zip','source.zip.sha256') {
             Set-Content -LiteralPath (Join-Path $release "$id-$suffix") -Value 'test'
         }

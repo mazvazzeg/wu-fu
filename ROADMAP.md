@@ -14,7 +14,12 @@ work. The [module guide](CONTRIBUTING.md#adding-a-module) covers the current imp
 - Manage separate Windows and SMTP accounts and store SSH passwords or
   private keys in Windows Credential Manager for the future Linux provider.
 
-## 0.2 — Linux support
+## 0.2.0 — Signed agent upgrades
+
+- Verify release manifests with overlapping public keys.
+- Upgrade paired Windows agents over the authenticated RDA connection.
+
+## Later in 0.2 — Linux support
 
 - Connect over SSH without an agent. Support SSH keys or credentials referenced
   in Windows Credential Manager, with `sudo` or `su -` for privilege elevation.

@@ -17,11 +17,12 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
                         [--certificate-lifetime-months 24] [--firewall-profile domain|private]
           wu-fu-rda.exe --upgrade     Install a newer build and keep settings and pairing.
           wu-fu-rda.exe --uninstall   Remove the local service, settings, key, rule and receipts.
+          wu-fu-rda.exe --verify-release   Verify this portable RDA against the signed manifest.
           wu-fu-rda.exe --show-pin
         Use wu-fu.exe --init-controller on the controller to get its SHA-256 fingerprint.
         Use the controller's source IPv4 address. The firewall profile defaults to Domain.
         Finish update jobs first. Use a portable copy outside the service directory.
-        Install and upgrade require SHA256SUMS.txt beside the executable.
+        Install and upgrade require wu-fu-sha256sums.txt and wu-fu-sha256sums.txt.sig beside the executable.
         """;
 
     internal static LocalInstall Parse(string[] args)
@@ -91,9 +92,16 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
                 Hash = $env:WF_HASH
             }
             $result = & $enrollment $request $env:WF_STAGE
-            [Console]::WriteLine([string]$result)
+            if ($env:WF_HANDOFF -eq '1') {
+                foreach ($file in 'wu-fu-rda.exe','previous.exe','wu-fu-sha256sums.txt','wu-fu-sha256sums.txt.sig','wu-fu-sha256sums.txt.old','wu-fu-sha256sums.txt.sig.old') {
+                    Remove-Item -LiteralPath (Join-Path $env:WF_STAGE $file) -Force -ErrorAction SilentlyContinue
+                }
+                [IO.Directory]::Delete($env:WF_STAGE)
+            } else { [Console]::WriteLine([string]$result) }
         } catch {
-            [Console]::WriteLine($_.Exception.Message)
+            if ($env:WF_HANDOFF -eq '1') {
+                $_.Exception.Message | Set-Content -LiteralPath (Join-Path $env:WF_STAGE 'failure.txt')
+            } else { [Console]::WriteLine($_.Exception.Message) }
             exit 1
         }
         """;
@@ -135,6 +143,24 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
+    internal static System.Diagnostics.ProcessStartInfo SetupProcess(string action, Settings config,
+        string version, string hash, int months = CertificateLifetime.Default)
+    {
+        var start = AgentSetup.PowerShell(AgentSetup.Encode(Wrapper, action == "Uninstall" ? "INSTALL" : "UNINSTALL"));
+        start.Environment["ProgramFiles"] = ProgramFiles;
+        start.Environment["WF_ACTION"] = action;
+        start.Environment["WF_VERSION"] = version;
+        start.Environment["WF_HASH"] = hash;
+        start.Environment["WF_OWNER"] = config.Owner;
+        start.Environment["WF_AGENT"] = config.Agent;
+        start.Environment["WF_ADDRESS"] = config.Address;
+        start.Environment["WF_PRIVATE"] = config.PrivateFirewall ? "1" : "0";
+        start.Environment["WF_PORT"] = config.Port.ToString(CultureInfo.InvariantCulture);
+        start.Environment["WF_MONTHS"] = months.ToString(CultureInfo.InvariantCulture);
+        start.Environment.Remove("WF_HANDOFF");
+        return start;
+    }
+
     private static async Task<string> Apply(string action, Settings config, int months = CertificateLifetime.Default)
     {
         bool removing = action == "Uninstall";
@@ -147,17 +173,7 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
             hash = package.Hash;
             stage = AppContext.BaseDirectory;
         }
-        var start = AgentSetup.PowerShell(AgentSetup.Encode(Wrapper, removing ? "INSTALL" : "UNINSTALL"));
-        start.Environment["ProgramFiles"] = ProgramFiles;
-        start.Environment["WF_ACTION"] = action;
-        start.Environment["WF_VERSION"] = Build.FileVersion;
-        start.Environment["WF_HASH"] = hash;
-        start.Environment["WF_OWNER"] = config.Owner;
-        start.Environment["WF_AGENT"] = config.Agent;
-        start.Environment["WF_ADDRESS"] = config.Address;
-        start.Environment["WF_PRIVATE"] = config.PrivateFirewall ? "1" : "0";
-        start.Environment["WF_PORT"] = config.Port.ToString(CultureInfo.InvariantCulture);
-        start.Environment["WF_MONTHS"] = months.ToString(CultureInfo.InvariantCulture);
+        var start = SetupProcess(action, config, Build.FileVersion, hash, months);
 
         // The shared upgrade script saves rollback files beside the incoming binary.
         // Never put them in the release directory or overwrite a user's files there.
@@ -169,7 +185,8 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
                 stage = Path.Combine(ProgramFiles, "wu-fu-stage-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(stage);
                 scratch = stage;
-                File.Copy(Path.Combine(AppContext.BaseDirectory, "wu-fu-rda.exe"), Path.Combine(stage, "wu-fu-rda.exe"));
+                foreach (var file in new[] { "wu-fu-rda.exe", ReleaseProof.Name, ReleaseProof.SignatureName })
+                    File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(stage, file));
             }
             start.Environment["WF_STAGE"] = stage;
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -186,7 +203,8 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
         {
             if (scratch != null)
             {
-                foreach (string file in new[] { "wu-fu-rda.exe", "previous.exe", "previous.json" })
+                foreach (string file in new[] { "wu-fu-rda.exe", "previous.exe", "previous.json",
+                    ReleaseProof.Name, ReleaseProof.SignatureName, ReleaseProof.Name + ".old", ReleaseProof.SignatureName + ".old" })
                     File.Delete(Path.Combine(scratch, file));
                 Directory.Delete(scratch);
             }

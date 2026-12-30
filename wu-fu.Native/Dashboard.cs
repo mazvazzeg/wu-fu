@@ -1595,7 +1595,7 @@ internal static partial class Dashboard
                         if (key == ConsoleKey.P && deployment != null)
                         {
                             if (Admission() is { } error) { notice = error; continue; }
-                            var targets = WorkPool.IdleTargets(singleHost ? current.Members.Where(t => !t.Local && !t.AgentOnly && t.SkipReason == null)
+                            var targets = WorkPool.IdleTargets(singleHost ? current.Members.Where(Remote.CanDeploy)
                                 : review.DeploymentTargets(), snapshot);
                             if (targets.Length == 0)
                             {

@@ -27,7 +27,7 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
 
     public string DisplayName => "Active Directory";
     public string Settings(Options o) => o.Targets.Any(t => t.AgentOnly) && o.Targets.All(t => t.Local || t.AgentOnly)
-        ? $"RDA {o.Port} Agent only" :
+        ? $"RDA {o.Port} Agent only  Upgrade {(o.NoUpgrade ? "off" : "auto")}" :
         $"RDA {o.Port} Upgrade {(o.NoUpgrade ? "off" : "auto")} Deploy {(o.DeployMissing ? "auto" : "manual")}";
     public string Describe(Target host) => host.Local ? "Local" : host.AgentOnly ? "Agent only" : "Kerberos";
     public Task<Assessment?> ShowHostAsync(Target host, Options options, CancellationToken ct, bool remove = false,

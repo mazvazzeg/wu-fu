@@ -76,6 +76,14 @@ static X509Certificate2 Create(string role)
     return new X509Certificate2(cert.Export(X509ContentType.Pfx));
 }
 
+if (args is ["--test-upgrade-package"])
+{
+    using var testServer = Create(Protocol.Server);
+    using var testOwner = Create(Protocol.Client);
+    await SignedUpgradeTests.Package(testServer, testOwner, Check);
+    return;
+}
+
 ExclusiveUpdateTests.Run(Check);
 MenuTests.Run(Parse(["--no-config"]), Check);
 SelectionTests.Run(Check);
@@ -488,6 +496,7 @@ foreach (var unexpected in new[] { new Reply("0.0.0.1"), new Reply("99.0.0.0"), 
 using var server = Create(Protocol.Server);
 using var owner = Create(Protocol.Client);
 using var other = Create(Protocol.Client);
+await SignedUpgradeTests.Run(server, owner, Check);
 await DcAssessmentTests.Run(server, owner, Check);
 await PostBootSyncTests.Run(Check);
 await RestartFlowTests.Run(server, owner, Check);
@@ -569,6 +578,23 @@ try
     }
 }
 finally { fixtureDirectory.Delete(true); }
+Bootstrap.VerifyResources();
+foreach (string action in new[] { "Upgrade", "Uninstall" })
+{
+    var currentUser = Bootstrap.Prepare(action, null);
+    var named = Bootstrap.Prepare(action, "test-credential");
+    var script = Encoding.Unicode.GetString(Convert.FromBase64String(named.ArgumentList[^1]));
+    Check(!currentUser.Environment.ContainsKey("WF_VAULT_SOURCE") && currentUser.Environment["WF_CREDREF"] == "",
+        $"Kerberos {action} with the current account skips the vault helper");
+    Check(named.Environment["WF_VAULT_SOURCE"]?.Contains("class WuFuVault") == true &&
+        named.Environment["WF_CREDREF"] == "test-credential" && named.Environment["WF_ACTION"] == action &&
+        script.Contains("Authentication='Kerberos'") && script.Contains("$enrollment = {"),
+        $"Kerberos {action} with a named credential loads the embedded helpers");
+    Check(Bootstrap.RequiresPackage(action) == (action == "Upgrade") &&
+        script.Contains("Transfer checksum mismatch") == (action == "Upgrade") &&
+        script.Contains("Invoke-CimMethod") == (action == "Uninstall"),
+        $"Kerberos {action} includes only the appropriate service operation");
+}
 var localScript = Encoding.Unicode.GetString(Convert.FromBase64String(AgentSetup.Encode(LocalInstall.Wrapper, "UNINSTALL")));
 Check(localScript.Contains("$enrollment = {") && localScript.Contains("Action = $env:WF_ACTION") &&
     !localScript.Contains("New-PSSession") && !localScript.Contains("Invoke-Command") && !localScript.Contains("Invoke-CimMethod"),

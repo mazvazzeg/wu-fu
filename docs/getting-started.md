@@ -12,8 +12,9 @@
 
 ## Run a scan
 
-Extract the complete ZIP into an administrator-controlled folder. Keep the two
-executables and checksum file together. Start with a lab computer.
+[Verify the download](../README.md#verify-the-download) and extract the complete ZIP
+into an administrator-controlled folder. Keep both executables together with
+`wu-fu-sha256sums.txt` and `wu-fu-sha256sums.txt.sig`. Start with a lab computer.
 
 ```powershell
 # Open the dashboard with the configured startup action
@@ -135,7 +136,7 @@ Alternatively, narrow the tree to hosts ready for scanning or deployment, outdat
 
 The header shows matching hosts and hidden marks. Tree commands use only matching marks, including matches inside folded branches. **+**, **−** and **\*** affect just the matches. Clearing the filter brings back the hidden marks. Jobs already queued keep running.
 
-For example, assess a group, filter for **RDA upgrade required**, press **+**, then **P**. Review the deployment count before confirming. Agent-only hosts still require a manual upgrade.
+For example, assess a group, filter for **RDA upgrade required**, press **+**, then **P**. Review the deployment count before confirming. Paired 0.2+ agents accept [signed upgrades](active-directory.md#signed-agent-upgrades) directly.
 
 ## Navigating the directory tree
 

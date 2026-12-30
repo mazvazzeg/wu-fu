@@ -11,7 +11,8 @@ namespace WuFu.Rda;
 internal sealed class AgentServer(X509Certificate2 certificate, string owner, Func<Request, Action<string>?, ScanResult> execute,
     Action scheduleRestart, Func<MachineRole>? readRole = null, Func<DcHealth>? readHealth = null,
     Func<bool>? pendingRestart = null, ReceiptStore? receipts = null, Func<string>? bootTime = null,
-    Func<PostBootSync, DcHealth>? readPostBootHealth = null, string? settingsPath = null, AgentCertificates? agentKeys = null)
+    Func<PostBootSync, DcHealth>? readPostBootHealth = null, string? settingsPath = null, AgentCertificates? agentKeys = null,
+    AgentUpgrade? upgrades = null)
 {
     private X509Certificate2 currentCertificate = certificate;
     private readonly X509Certificate2 initialCertificate = certificate;
@@ -24,6 +25,9 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
     private string? candidate;
     private long proposedAt;
     private int activeCalls;
+    private bool receiving;
+    private Task? maintenance;
+    private bool Upgrading => receiving || maintenance is { IsCompleted: false };
     private Task<ScanResult>? running;
     private (Guid Id, Task<ScanResult> Job)? lastInstall;
     private Task<DcHealth>? health;
@@ -197,7 +201,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
     }
 
     private bool UpdateBusy() => running is { IsCompleted: false } || TicketValid();
-    private bool Busy() => UpdateBusy() ||
+    private bool Busy() => Upgrading || UpdateBusy() ||
         health is { IsCompleted: false } || postBootHealth is { IsCompleted: false };
 
     // Called under gate. Only the current owner can nominate a successor.
@@ -319,8 +323,20 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 {
                     // Recheck after reading: an old TLS connection can outlive a rotation.
                     if (peer != currentOwner) return;
-                    activeCalls++;
-                    admitted = true;
+                    if (request == new Request("upgrade-rda") && upgrades != null)
+                    {
+                        if (Busy() || activeCalls != 0 || CandidateValid() || proposedAgent != null)
+                            reply = reply with { Error = "RDA busy. Finish updates, restarts or key rotation before upgrading." };
+                        else
+                        {
+                            receiving = true;
+                            admitted = true;
+                        }
+                    }
+                    else if (Upgrading && request != new Request("status"))
+                        reply = reply with { Error = "RDA upgrade in progress." };
+                    else admitted = true;
+                    if (admitted) activeCalls++;
                 }
             }
             if (!admitted)
@@ -328,7 +344,22 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 await Protocol.Send(tls, reply, Wire.Default.Reply, deadline.Token);
                 return;
             }
-            if (request.ValidOperation)
+            if (request == new Request("upgrade-rda") && upgrades != null)
+            {
+                deadline.CancelAfter(TimeSpan.FromMinutes(5));
+                try
+                {
+                    var launched = await upgrades.Receive(tls, peer, Protocol.Pin(presented), deadline.Token);
+                    lock (gate) maintenance = launched.Completion;
+                    reply = reply with { Upgrading = true };
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    reply = reply with { Error = Protocol.Error(ex) };
+                }
+                finally { lock (gate) receiving = false; }
+            }
+            else if (request.ValidOperation)
             {
                 deadline.CancelAfter(TimeSpan.FromMinutes(request.Installing ? 180 : 30));
                 Task<ScanResult>? job;
@@ -424,6 +455,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                         reply = reply with
                         {
                             Role = role, Busy = status ? Busy() : UpdateBusy(),
+                            CanUpgrade = status && upgrades != null, Upgrading = status && Upgrading,
                             CanRotate = status && settingsPath != null,
                             CanRenew = status && settingsPath != null && agentKeys != null
                         };

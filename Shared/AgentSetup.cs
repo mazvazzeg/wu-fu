@@ -1,15 +1,22 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace WuFu;
 
 internal static class AgentSetup
 {
+    internal static string ReadResource(string name)
+    {
+        using var reader = new StreamReader(typeof(AgentSetup).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidDataException($"Missing embedded resource {name}. Restore the WU-FU release."));
+        string text = reader.ReadToEnd();
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException($"Empty embedded resource {name}.");
+        return text;
+    }
+
     internal static string Encode(string wrapper, string omit)
     {
-        using var reader = new StreamReader(typeof(AgentSetup).Assembly.GetManifestResourceStream("AgentSetup.ps1")!);
-        string script = wrapper.Replace("# AGENT SETUP", reader.ReadToEnd(), StringComparison.Ordinal);
+        string script = wrapper.Replace("# AGENT SETUP", ReadResource("AgentSetup.ps1"), StringComparison.Ordinal);
         // Stay within the Windows command line limit after UTF-16/base64 encoding.
         var source = string.Join("\n", script.Split('\n').Select(line => line.Trim()));
         int start = source.IndexOf("# BEGIN " + omit, StringComparison.Ordinal);
@@ -47,13 +54,9 @@ internal static class AgentSetup
     internal static async Task<(string Path, string Hash)> VerifyPackage(CancellationToken ct)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "wu-fu-rda.exe");
-        if (!File.Exists(path) || FileVersionInfo.GetVersionInfo(path).FileVersion != Build.FileVersion)
-            throw new InvalidDataException("Matching wu-fu-rda.exe required in the release directory.");
-        using var stream = File.OpenRead(path);
-        string hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct));
-        var manifest = Path.Combine(AppContext.BaseDirectory, "SHA256SUMS.txt");
-        if (!File.ReadLines(manifest).Contains(hash + "  wu-fu-rda.exe"))
-            throw new InvalidDataException("RDA checksum mismatch. Restore the release package.");
-        return (path, hash);
+        var manifest = ReleaseProof.Read(AppContext.BaseDirectory).Verify();
+        if (manifest.Version != Build.AgentVersion) throw new InvalidDataException("Matching signed release required.");
+        await manifest.CheckFile(path, true, ct);
+        return (path, manifest.AgentHash);
     }
 }

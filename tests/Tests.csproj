@@ -13,5 +13,7 @@
     <Compile Include="..\wu-fu.Rda\AgentServer.cs" />
     <Compile Include="..\wu-fu.Rda\AgentCertificates.cs" />
     <Compile Include="..\wu-fu.Rda\ReceiptStore.cs" />
+    <EmbeddedResource Include="..\wu-fu.Native\Modules\Ad\VaultReader.cs.txt" LogicalName="VaultReader.cs.txt" WithCulture="false" />
+    <Compile Include="..\wu-fu.Rda\AgentUpgrade.cs" />
   </ItemGroup>
 </Project>

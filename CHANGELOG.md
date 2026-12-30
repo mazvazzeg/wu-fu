@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.2.0
+
+- The controller and RDA now verify [digitally signed checksums](README.md#verify-the-download) to detect altered or mismatched executables.
+- Use **P** to upgrade a paired 0.2+ RDA over its existing mutual TLS connection. Scans can do the same automatically. The agent checks the signed version, length and binary before restarting its service.
+- Fixed a packaging error that prevented Kerberos upgrades and removal. Removing a paired agent requires no replacement RDA executable.
+- **First upgrade from 0.1.x** uses Kerberos for domain deployments or [one local upgrade](docs/active-directory.md#upgrade-in-place) on standalone hosts. Pairing is retained.
+
 ## 0.1.5
 
 - The main screens separate messages, movement and function keys. Hold **Shift** in the tree or update review to see the reboot and save shortcuts.

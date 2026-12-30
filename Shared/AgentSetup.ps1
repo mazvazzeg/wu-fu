@@ -5,6 +5,7 @@ $enrollment = {
     $dir = Join-Path $env:ProgramFiles $name
     $exe = Join-Path $dir 'wu-fu-rda.exe'
     $settings = Join-Path $dir 'agent.json'
+    $proof = 'wu-fu-sha256sums.txt','wu-fu-sha256sums.txt.sig'
     $command = '"' + $exe + '" --service'
     $mutex = [Threading.Mutex]::new($false,'Global\wu-fu-rda-enroll')
     if (!$mutex.WaitOne(0)) { throw 'Another enrollment is in progress.' }
@@ -14,7 +15,7 @@ $enrollment = {
         if ($svc -and ($svc.PathName -ne $command -or $svc.StartName -ne 'LocalSystem')) {
             throw 'Unrecognized service path or account. Inspect manually.'
         }
-        foreach ($path in @($dir,$settings,$exe)) {
+        foreach ($path in @($dir,$settings,$exe,"$dir\$($proof[0])","$dir\$($proof[1])")) {
             if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 throw 'Refusing redirected agent paths.'
             }
@@ -73,7 +74,7 @@ $enrollment = {
             if ($rule) { Remove-NetFirewallRule -Name $name }
             if ($key) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($key.Thumbprint)" -DeleteKey }
             if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
-            foreach ($file in 'install.receipt','install.receipt.tmp') {
+            foreach ($file in ($proof + 'install.receipt' + 'install.receipt.tmp')) {
                 $receipt = Join-Path $dir $file
                 if (Test-Path -LiteralPath $receipt) { Remove-Item -LiteralPath $receipt -Force }
             }
@@ -125,6 +126,9 @@ $enrollment = {
             [Environment]::ExpandEnvironmentVariables(($firewall | Get-NetFirewallApplicationFilter).Program) -ne $exe)) { throw 'Firewall rule name collision.' }
         if (!$exists) { New-Item -ItemType Directory -Path $dir | Out-Null }
         $hadExe = Test-Path -LiteralPath $exe
+        foreach ($f in $proof) {
+            if (Test-Path -LiteralPath "$dir\$f") { Copy-Item -LiteralPath "$dir\$f" -Destination "$stage\$f.old" }
+        }
         if ($hadExe) { Copy-Item -LiteralPath $exe -Destination "$stage\previous.exe" }
         if ($old -and $r.Action -ne 'Upgrade') { Copy-Item -LiteralPath $settings -Destination "$stage\previous.json" }
         if ($wasRunning -and $r.Action -eq 'Upgrade') { Stop-WuFuService }
@@ -145,6 +149,7 @@ $enrollment = {
                 if ($newKey) { $config.Agent = Get-WuFuPin $newKey }
             }
             if ($newKey) { $config | ConvertTo-Json | Set-Content -LiteralPath $settings -Encoding UTF8 }
+            foreach ($f in $proof) { Copy-Item -LiteralPath "$stage\$f" -Destination "$dir\$f" -Force }
             Copy-Item -LiteralPath $incoming -Destination $exe -Force
             if (!$svc) {
                 New-Service -Name $name -DisplayName 'wu-fu Remote Deployment Agent' -BinaryPathName $command -StartupType Automatic | Out-Null
@@ -168,6 +173,10 @@ $enrollment = {
             }
             if ($hadExe) { Copy-Item -LiteralPath "$stage\previous.exe" -Destination $exe -Force }
             else { Remove-Item -LiteralPath $exe -Force }
+            foreach ($f in $proof) {
+                if (Test-Path -LiteralPath "$stage\$f.old") { Copy-Item -LiteralPath "$stage\$f.old" -Destination "$dir\$f" -Force }
+                else { Remove-Item -LiteralPath "$dir\$f" -Force }
+            }
             if (!$old) { Remove-Item -LiteralPath $settings -Force }
             elseif ($newKey) { Copy-Item -LiteralPath "$stage\previous.json" -Destination $settings -Force }
             if ($newKey) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($newKey.Thumbprint)" -DeleteKey }

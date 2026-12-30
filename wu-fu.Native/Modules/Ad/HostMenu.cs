@@ -75,7 +75,7 @@ internal static class HostMenu
             while (y < height - 4) Line("");
             Line(Prompt.Rule(width), ConsoleColor.DarkCyan);
             Line(confirmation != null ? " Confirm host action" : busy ? " Working...  Ctrl+C Cancel run" :
-                host.AgentOnly ? " A Assess   E Enroll   Del Forget agent" : " A Assess   P Deploy   E Enroll   Del Forget agent", ConsoleColor.Cyan);
+                host.AgentOnly ? " A Assess   P Upgrade   E Enroll   Del Forget agent" : " A Assess   P Deploy   E Enroll   Del Forget agent", ConsoleColor.Cyan);
             Line(" Arrows Scroll   Home/End First/last line   Esc Back", ConsoleColor.White);
             bool enabled = !busy && confirmation == null;
             new CommandBar(false, enabled, enabled, false, false, false, false, false, enabled, false).Draw();
@@ -138,7 +138,7 @@ internal static class HostMenu
                 }
                 if (key.Key == ConsoleKey.Home) { scroll = int.MaxValue; continue; }
                 if (key.Key == ConsoleKey.End) { scroll = 0; continue; }
-                if (host.AgentOnly && key.Key is ConsoleKey.P or ConsoleKey.R or ConsoleKey.X or ConsoleKey.K)
+                if (host.AgentOnly && key.Key is ConsoleKey.R or ConsoleKey.X or ConsoleKey.K)
                 {
                     messages.Add(Remote.ManualService);
                     continue;

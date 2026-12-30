@@ -24,12 +24,15 @@ internal sealed class CommandContext
         try
         {
             if (host.Local || Identity.Known(host.Name) == null)
+            {
                 context.keys[(ConsoleKey.Delete, false)] = "No saved RDA fingerprint for this host.";
+                if (host.AgentOnly) context.keys[(ConsoleKey.P, false)] = "Enroll the agent first.";
+            }
         }
         catch (Exception ex) { context.keys[(ConsoleKey.Delete, false)] = ex.Message; }
         if (host.CredentialTarget == null) context.keys[(ConsoleKey.K, false)] = "Set credential=NAME for this host first.";
         if (host.AgentOnly)
-            foreach (var key in new[] { ConsoleKey.P, ConsoleKey.X, ConsoleKey.R, ConsoleKey.K })
+            foreach (var key in new[] { ConsoleKey.X, ConsoleKey.R, ConsoleKey.K })
                 context.keys[(key, false)] = Remote.ManualService;
         return context;
     }
@@ -92,7 +95,7 @@ internal sealed class CommandContext
         Block(ConsoleKey.A, admission ?? scope);
         Block(ConsoleKey.S, admission ?? scope);
         Block(ConsoleKey.P, admission ?? scope ?? (options.Module is not IAgentDeployment ? "Deployment unavailable." :
-            idle.All(t => t.Local || t.AgentOnly) ? "Select a remote computer managed via Kerberos." : null));
+            !idle.Any(Remote.CanDeploy) ? "Select a domain computer or a paired agent." : null));
 
         if (status.Saved)
         {

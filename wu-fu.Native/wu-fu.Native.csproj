@@ -8,5 +8,7 @@
     <PackageReference Include="System.DirectoryServices.Protocols" Version="8.0.2" />
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <EmbeddedResource Include="Modules\Ad\Bootstrap.ps1" LogicalName="Bootstrap.ps1" />
+    <!-- "cs" is source code here. Keep the helper out of the Czech satellite assembly. -->
+    <EmbeddedResource Include="Modules\Ad\VaultReader.cs.txt" LogicalName="VaultReader.cs.txt" WithCulture="false" />
   </ItemGroup>
 </Project>

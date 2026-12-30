@@ -1,4 +1,4 @@
-# WU-FU 0.1.5 | Windows x64
+# WU-FU 0.2.0 | Windows x64
 # Copy to wu-fu.conf beside wu-fu.exe. With these defaults, startup is idle.
 # Press D for discovery or configure an inventory at the end of this file.
 [global]
@@ -41,6 +41,7 @@ retry_interval_seconds=10
 # The RDA retains its latest protected installation receipt for recovery
 # for up to 24 hours. An observed reboot is verified without rebooting again.
 # Set no to skip older RDAs instead of upgrading automatically.
+# Signed RDA upgrades use the pinned channel. Legacy domain agents use Kerberos.
 auto_upgrade=yes
 # default follows Windows Update settings. online requests public Windows
 # Update even with WSUS configured, subject to policy. F9 > Options > Installation settings.
@@ -198,7 +199,7 @@ port=54322
 # Shift+F9 writes the changes. Keep names stable for pins.
 # IPv4 addresses imply management=agent. DNS names default to management=kerberos.
 # Agent-only hosts use mutual TLS, ignore credential= and never use WinRM.
-# Pair via F4 then E. Install, upgrade and remove the RDA on the target.
+# Pair via F4 then E. Install and remove locally. P upgrades paired 0.2+ agents.
 # On trusted Private networks add --firewall-profile private to --install.
 # [host:SHOP01]
 # address=192.0.2.42
