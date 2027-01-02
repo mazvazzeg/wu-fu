@@ -8,6 +8,12 @@ namespace WuFu;
 internal sealed record UpdateRoute(bool Online = false, string? Proxy = null,
     bool AcceptEula = false, bool AbortInteractive = false, bool Exact = false, bool ForceInteractive = false)
 {
+    public LinuxPolicy Linux { get; init; }
+    // Ephemeral confirmation for one pass. Never persisted with a job or reused after a reboot.
+    internal string[]? ApprovedRemovals { get; init; }
+    internal UpdateRoute ApproveAptRemovals(string[] names) => names.Length == 0
+        ? throw new InvalidOperationException("No APT removals to approve.")
+        : this with { Linux = Linux with { AptAllowRemovals = true }, ApprovedRemovals = names.ToArray() };
     internal string InteractiveAction => AbortInteractive ? "abort" : ForceInteractive ? "force" : "skip";
     internal UpdateRoute WithInteractiveAction(string action) => action.ToLowerInvariant() switch
     {

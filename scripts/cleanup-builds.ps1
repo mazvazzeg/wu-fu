@@ -15,7 +15,9 @@ function Test-WuFuStage([string]$Path) {
     $outputs = @{
         'wu-fu.Native' = @('wu-fu.exe', 'wu-fu-sha256sums.txt', 'wu-fu-sha256sums.txt.sig')
         'wu-fu.Rda'    = @('wu-fu-rda.exe', 'wu-fu-sha256sums.txt', 'wu-fu-sha256sums.txt.sig')
-        'dotnet'       = @('components.txt', 'LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT')
+        'wu-fu.LinuxRda' = @('wu-fu-rda-linux-x64')
+        'dotnet'       = @('components.txt', 'LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT', 'SSH-NOTICES.txt',
+                           'LINUX-LICENSE.TXT', 'LINUX-THIRD-PARTY-NOTICES.TXT')
     }
     foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
         if ($item.Attributes -band $reparse) { return $false }

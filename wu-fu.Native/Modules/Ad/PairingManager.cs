@@ -29,6 +29,11 @@ internal static class PairingManager
         if (pin == null) return null;
         Console.Clear();
         Line(0, $" Verifying {host.Address}:{options.Port} via mutual TLS...", ConsoleColor.Cyan);
+        if (host.Ssh != null)
+        {
+            string version = await LinuxCertificates.Register(host, options.Port, pin, ct);
+            return new(host.Outdated() ? Readiness.Upgrade : Readiness.Scan, $"Paired. Linux RDA {version} verified over mutual TLS.", version);
+        }
         var reply = await Remote.EnrollManual(host, options.Port, pin, ct);
         return new(Remote.NeedsUpgrade(reply) ? Readiness.Upgrade : Readiness.Scan, $"Paired. RDA {reply.Version} verified over mutual TLS.", reply.Version);
     }
@@ -67,8 +72,10 @@ internal static class PairingManager
             };
         }
 
-        Remote.CheckPairingRemoval(selected.Select(p => p.Host), options);
-        var inventory = options.Targets.Where(t => !t.Local).ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var keys = selected.Select(p => p.Host).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Remote.CheckPairingRemoval(keys.Concat(options.Targets.Where(t => keys.Contains(LinuxPairing.Key(t))).Select(t => t.Name)), options);
+        var inventory = options.Targets.Where(t => !t.Local).DistinctBy(LinuxPairing.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(LinuxPairing.Key, StringComparer.OrdinalIgnoreCase);
         int count = 0;
         try
         {
@@ -77,6 +84,9 @@ internal static class PairingManager
                 count++;
                 if (!inventory.TryGetValue(name, out var host)) return;
                 host.ReportedAgent = null;
+                host.LinuxEnrolled = false;
+                host.LinuxRdaPort = 0;
+                host.Linux = null;
                 host.ReportedWindows = null;
                 host.ReportedRole = null;
                 host.Baseline = null;
@@ -93,7 +103,8 @@ internal static class PairingManager
 
     internal static async Task Show(Options options, Action<Target, Assessment> changed, CancellationToken ct)
     {
-        var inventory = options.Targets.Where(t => !t.Local).ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var inventory = options.Targets.Where(t => !t.Local).DistinctBy(LinuxPairing.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(LinuxPairing.Key, StringComparer.OrdinalIgnoreCase);
         var marks = new HashSet<AgentPin>();
         AgentPin[] entries = [];
         string owner = "", status = "", capability = "";
@@ -107,7 +118,8 @@ internal static class PairingManager
             try
             {
                 owner = Identity.ControllerPin;
-                entries = Identity.Pins.List();
+                entries = Identity.Pins.List().Concat(LinuxPairing.List(Identity.Root).Select(e =>
+                    new AgentPin(e.Endpoint, e.Pair.Agent, e.Pair.Pending))).ToArray();
                 capability = "";
                 rotation = ControllerRotation.Pending(Identity.Root);
                 if (rotation != null)
@@ -218,13 +230,13 @@ internal static class PairingManager
                                 "Use the same name as in your inventory.", "", 253, ct, "controller");
                             if (name == null) break;
                             var host = Resolve(name, options);
-                            if (Identity.Known(host.Name) != null)
+                            if (host.Ssh != null ? LinuxPairing.Stored(host) != null : Identity.Known(host.Name) != null)
                                 throw new InvalidOperationException("Already paired. Use Manage host to verify the connection.");
                             var assessment = await Enroll(host, options, ct);
                             if (assessment == null) break;
                             changed(host, assessment);
                             status = assessment.Message;
-                            Refresh(host.Name);
+                            Refresh(LinuxPairing.Key(host));
                             break;
                         case ConsoleKey.Delete when item != null:
                             var selected = Selected(entries, index, marks);

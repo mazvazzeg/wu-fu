@@ -36,7 +36,7 @@ internal sealed class AgentUpgrade(Version installed, string[] trusted, string r
 
     internal async Task<Handoff> Receive(Stream tls, string owner, string agent, CancellationToken ct)
     {
-        var proof = await Protocol.Read(tls, Wire.Default.ReleaseProof, 2048, ct);
+        var proof = await Protocol.Read(tls, Wire.Default.ReleaseProof, 2 * ReleaseProof.MaximumManifest, ct);
         var manifest = proof.Verify(trusted);
         manifest.RequireNewer(installed);
         var stage = Path.Combine(root, "wu-fu-stage-" + Guid.NewGuid().ToString("N"));

@@ -203,6 +203,23 @@ internal static class QueueStateTests
             PlanStore.EditQueue(path, QueueChange.Create(assess.Next, assess.Next.Remove(a.Name)));
             check(!File.Exists(path), "claiming last scan retires the queue before dispatch");
 
+            var removal = new PendingTask(Dashboard.TreeAction.Uninstall, a.Name, a.Address, false,
+                Removal: new RdaRemoval(new string('F', 64), new string('A', 64), null));
+            var queuedRemoval = QueueChange.Create(initial, initial.Add([a.Name]) with { Tasks = [removal] });
+            PlanStore.EditQueue(path, queuedRemoval);
+            var waitingRemoval = PlanStore.ReadState(path).Queue!.Tasks.Single();
+            check(waitingRemoval == removal, "saved uninstall retains its confirmed controller and agent identities");
+            foreach (var invalid in new[] { waitingRemoval with { Removal = null }, waitingRemoval with { Local = true },
+                waitingRemoval with { Address = b.Address }, waitingRemoval with { SshLogin = "different" },
+                waitingRemoval with { Action = Dashboard.TreeAction.Scan } })
+            {
+                refused = false;
+                try { invalid.Resolve(options); } catch (InvalidDataException) { refused = true; }
+                check(refused, "reject changed or incomplete saved uninstall");
+            }
+            PlanStore.EditQueue(path, QueueChange.Create(queuedRemoval.Next, queuedRemoval.Next.Remove(a.Name)));
+            check(!File.Exists(path), "claimed uninstall cannot be dispatched a second time");
+
             var pool = new WorkPool(options);
             pool.SetPaused(true);
             var tickets = pool.Tickets(3);

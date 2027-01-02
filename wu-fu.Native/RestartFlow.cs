@@ -23,14 +23,22 @@ internal static class RestartFlow
 
     internal static ScanResult FinishWithoutRestart(ScanResult pass, Action<string> report)
     {
-        report("Installed. Windows Update reports no restart required.");
+        report(pass switch
+        {
+            PackageScan { RebootKnown: false } => "Installed. Restart status unknown. No restart requested.",
+            PackageScan => "Installed. No restart required.",
+            _ => "Installed. Windows Update reports no restart required."
+        });
         return pass with { RestartTicket = null };
     }
 
-    internal static void RequirePass(ScanResult pass, PatchId[] requested, UpdateRoute route, bool local)
+    internal static void RequirePass(ScanResult pass, PatchId[] requested, UpdateRoute route, bool local, bool ssh = false)
     {
         if (pass.Info?.Route != route || !pass.SuccessfulPass(requested) ||
-            !local && (pass.RestartTicket == null || pass.RestartTicket == Guid.Empty))
+            (ssh ? pass.InstallBoot == null || !Guid.TryParseExact(pass.InstallBoot.Time, "D", out _) ||
+                pass.Packages == null || !AptPreview.Completed(pass.Packages) ||
+                pass.Packages.Length != requested.Length || !requested.ToHashSet().SetEquals(pass.Packages.Select(p => p.Identity)) :
+                !local && (pass.RestartTicket == null || pass.RestartTicket == Guid.Empty)))
             throw new InvalidDataException(pass.Error ?? pass.Warning ?? "Invalid installation result or restart authorization.");
     }
 
@@ -58,7 +66,7 @@ internal static class RestartFlow
             ct.ThrowIfCancellationRequested();
             if (!choice.PendingOnly)
             {
-                RequirePass(pass, requested, choice.Route, local);
+                RequirePass(pass, requested, choice.Route, local, choice.Row.Host.Ssh != null);
                 // Never skip verification of an already dispatched reboot.
                 if (!verifyPrevious && !NeedsRestart(pass, alwaysRestart))
                     return FinishWithoutRestart(pass, report);

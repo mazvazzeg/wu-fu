@@ -9,18 +9,19 @@ using System.Text.Json;
 namespace WuFu.Rda;
 
 internal sealed record LocalInstall(string Owner, string Address, int Port, int LifetimeMonths = CertificateLifetime.Default,
-    bool PrivateFirewall = false)
+    string? FirewallProfile = null)
 {
     internal const string Help = """
         Remote Deployment Agent | Run as administrator on the target
           wu-fu-rda.exe --install --controller-pin SHA256 --controller-ip IPv4 [--port 54322]
-                        [--certificate-lifetime-months 24] [--firewall-profile domain|private]
+                        [--certificate-lifetime-months 24] [--firewall-profile domain|private|public|all]
           wu-fu-rda.exe --upgrade     Install a newer build and keep settings and pairing.
           wu-fu-rda.exe --uninstall   Remove the local service, settings, key, rule and receipts.
           wu-fu-rda.exe --verify-release   Verify this portable RDA against the signed manifest.
           wu-fu-rda.exe --show-pin
         Use wu-fu.exe --init-controller on the controller to get its SHA-256 fingerprint.
-        Use the controller's source IPv4 address. The firewall profile defaults to Domain.
+        Use the controller's source IPv4 address. The default profile follows the route to that IP at install time.
+        Specify one profile, a comma-separated list (domain,private), or all. The rule only allows the controller IP.
         Finish update jobs first. Use a portable copy outside the service directory.
         Install and upgrade require wu-fu-sha256sums.txt and wu-fu-sha256sums.txt.sig beside the executable.
         """;
@@ -31,7 +32,7 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
             throw new ArgumentException(Help);
         string? pin = null, address = null;
         int? port = null, lifetime = null;
-        bool? privateFirewall = null;
+        string? firewallProfile = null;
         for (int i = 1; i < args.Length; i += 2)
         {
             string value = args[i + 1];
@@ -43,12 +44,8 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
                 case "--controller-ip" when address == null:
                     address = value;
                     break;
-                case "--firewall-profile" when privateFirewall == null:
-                    privateFirewall = value.ToLowerInvariant() switch
-                    {
-                        "domain" => false, "private" => true,
-                        _ => throw new ArgumentException("Firewall profile must be domain or private.")
-                    };
+                case "--firewall-profile" when firewallProfile == null:
+                    firewallProfile = ParseFirewallProfile(value);
                     break;
                 case "--port" when port == null:
                     if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n is < 1 or > 65535)
@@ -65,7 +62,18 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
         if (!Protocol.IsPin(pin)) throw new ArgumentException("Provide the full 64-digit SHA-256 controller fingerprint with --controller-pin.");
         if (!ValidAddress(address))
             throw new ArgumentException("Provide one controller IPv4 address with --controller-ip.");
-        return new(pin!, address!, port ?? 54322, lifetime ?? CertificateLifetime.Default, privateFirewall ?? false);
+        return new(pin!, address!, port ?? 54322, lifetime ?? CertificateLifetime.Default, firewallProfile);
+    }
+
+    private static string ParseFirewallProfile(string value)
+    {
+        if (value.Equals("all", StringComparison.OrdinalIgnoreCase)) return "Any";
+        string[] requested = value.Split(',', StringSplitOptions.TrimEntries);
+        string[] profiles = ["Domain", "Private", "Public"];
+        var selected = profiles.Where(p => requested.Contains(p, StringComparer.OrdinalIgnoreCase)).ToArray();
+        if (selected.Length != requested.Length)
+            throw new ArgumentException("Use domain, private, public, a comma-separated list without duplicates, or all.");
+        return string.Join(',', selected);
     }
 
     private static bool ValidAddress(string? address) =>
@@ -86,7 +94,7 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
                 Agent = $env:WF_AGENT
                 Owner = $env:WF_OWNER
                 Address = $env:WF_ADDRESS
-                PrivateFirewall = $env:WF_PRIVATE -eq '1'
+                FirewallProfile = $env:WF_FIREWALL_PROFILE
                 Port = [int]$env:WF_PORT
                 Months = [int]$env:WF_MONTHS
                 Hash = $env:WF_HASH
@@ -154,7 +162,7 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
         start.Environment["WF_OWNER"] = config.Owner;
         start.Environment["WF_AGENT"] = config.Agent;
         start.Environment["WF_ADDRESS"] = config.Address;
-        start.Environment["WF_PRIVATE"] = config.PrivateFirewall ? "1" : "0";
+        start.Environment["WF_FIREWALL_PROFILE"] = config.FirewallProfile ?? "";
         start.Environment["WF_PORT"] = config.Port.ToString(CultureInfo.InvariantCulture);
         start.Environment["WF_MONTHS"] = months.ToString(CultureInfo.InvariantCulture);
         start.Environment.Remove("WF_HANDOFF");
@@ -224,7 +232,7 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
             .Equals(directory, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Use a portable copy of wu-fu-rda.exe outside the service directory.");
         var config = install == null ? ReadInstalled(directory)
-            : new Settings(install.Owner, "", install.Port, install.Address, install.PrivateFirewall);
+            : new Settings(install.Owner, "", install.Port, install.Address, FirewallProfile: install.FirewallProfile);
         string pin = config.Agent;
         if (action == "Uninstall")
         {
@@ -253,6 +261,8 @@ internal sealed record LocalInstall(string Owner, string Address, int Port, int 
             }
             if (!Protocol.IsPin(result)) throw new InvalidDataException("Invalid installation response. Check the service and run --show-pin.");
             pin = result;
+            var profile = ReadInstalled(directory).FirewallProfile;
+            Console.WriteLine($"Firewall profile: {(profile == "Any" ? "All" : profile)} for {config.Address} on TCP {config.Port}");
         }
         Console.WriteLine($"RDA SHA-256: {pin}");
         Console.WriteLine("On the controller, replace HOST with the target's full DNS name or configured host token.");

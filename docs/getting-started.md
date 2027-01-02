@@ -13,7 +13,7 @@
 ## Run a scan
 
 [Verify the download](../README.md#verify-the-download) and extract the complete ZIP
-into an administrator-controlled folder. Keep both executables together with
+into an administrator-controlled folder. Keep the controller and both agents together with
 `wu-fu-sha256sums.txt` and `wu-fu-sha256sums.txt.sig`. Start with a lab computer.
 
 ```powershell
@@ -39,7 +39,7 @@ Explicit `--host` targets limit the operation to the named computers, even with
 `--config`. Both automatic and explicit inventories supply host definitions and
 global settings for scans, enrollment, inspection, repair and reset.
 Groups organize the inventory.
-To manage a [custom host](active-directory.md#custom-hosts-and-agent-only-management), open the full tree without a `--host` filter. Use **F2** or press **Insert** to add a host and **Delete** to remove one. **C** assigns a Windows credential for domain management. Agent-only hosts use certificates. Use **Shift+F9** to keep changes.
+To manage a [custom host](active-directory.md#custom-hosts-and-agent-only-management), open the full tree without a `--host` filter. Use **F2** or press **Insert** to add a host and **Delete** to remove one. **C** assigns a Windows or SSH credential. Agent-only hosts use certificates. For [Linux hosts](ssh.md), choose SSH and verify the host key when prompted during the first assessment. Use **Shift+F9** to keep changes.
 Scans share a global concurrency limit (default 4, range 1–32).
 Repeat `--host` for several tokens or domain DNS names. Remote selection
 excludes the local machine unless `--local` is specified.
@@ -121,7 +121,8 @@ hosts leave the JOB count, even if their rows are still visible.
 | **F3 / I** | Show host details | Show revision details | Show host or update details |
 | **F2** | Available host actions | Available update actions | Includes start actions for all or marked HOLD hosts when JOB is idle |
 | **F5 / F6** | Fresh scan and eligible offers for marked hosts | Exact marked revisions or the highlighted revision | **Esc** returns to the screen where you add work |
-| **S** | Scan marked hosts | Rescan this host | Save marked HOLD hosts as a named plan |
+| **S** | Scan marked hosts or the highlighted computer | Rescan this host | Save marked HOLD hosts as a named plan |
+| **U** | Uninstall agents on marked hosts or the highlighted computer | Uninstall this host's agent | Use **Delete** to cancel a waiting task |
 | **R** | See **J** for interrupted work | Release a reoffered revision for retry | Toggle reboot permission before an installation starts |
 | **+ / -** | Mark all or clear | Mark eligible offers or clear | Move an entry up or down |
 
@@ -187,7 +188,7 @@ or deleting a saved selection leaves your current marks and queued jobs alone.
 | **Shift+F** | Force the same selection and use the **Shift+F5** restart policy. |
 | **F10** | Quit from the host tree or update review. |
 | **B** | Reboot only computers reporting a pending Windows Update restart. No install. |
-| **A** / **S** | Assess / scan marked hosts. The tree requires at least one mark. |
+| **A** / **S** | Assess / scan visible marked hosts. With no visible marks the highlighted computer is the target. |
 | **P** | Deploy or upgrade agents on marked remote computers. **Y** confirms, **Esc** cancels. No scan. |
 | **1** / **2** | Replace marks with agents to deploy or upgrade / computers ready to scan. |
 | **F3 / I** | View the focused computer's full assessment details. Use arrows to scroll and **Esc** to close. |
@@ -196,8 +197,9 @@ In the OU tree and update review, **+**, **-** and **\*** work on both the
 main keyboard and the numeric keypad. On a US keyboard, use **Shift** with
 **=** for **+**, and **Shift** with **8** for **\***.
 These shortcuts keep the cursor in place and include collapsed branches.
-Each computer counts once even if it belongs to several groups. With no marks,
-**A** and **S** in the tree prompt you to select at least one host. Use
+Each computer counts once even if it belongs to several groups. With no visible marks,
+assessment, deployment, scanning, queue actions, reboot and Save selection use
+the highlighted computer. Mark a group with **Space** to include its members. Use
 **+** to mark all hosts matching the current filter. In a single computer's update review,
 **A** and **S** still target that computer.
 
@@ -212,7 +214,10 @@ Press **F9** in the tree or update review. Use the arrow keys to navigate,
 **Enter** to choose an action and **Esc** to close the menu.
 
 * **Hosts** groups discovery, assessment, deployment and host administration.
-  **Remove agent** acts on one highlighted remote host and requires confirmation.
+  **Uninstall RDA** (**U**) acts on visible marked hosts or the highlighted computer
+  when none are marked. Check the batch summary and press **Y** to confirm.
+  The update review and Manage Host screens target one computer.
+  [Linux removal and redeployment](ssh.md#uninstall-or-redeploy-a-linux-rda) uses SSH with root access.
 * **Updates** offers scan, JOB submission with or without reboot permission, and pending reboots.
   The update review starts on this menu. A scan there targets just that host.
 * **Plans** offers a queue, named plans, resume and discard. Resume and discard require

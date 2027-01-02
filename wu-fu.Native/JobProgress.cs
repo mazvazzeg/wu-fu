@@ -17,13 +17,15 @@ internal static class JobProgress
         string state = row.State;
         if (row.Done)
         {
-            if (row.Waiting || row.Host.SkipReason != null) return ("SKIP", state);
+            if (row.Waiting || row.Host.SkipReason != null || row.ReadyFor == Readiness.Skipped) return ("SKIP", state);
             if (row.Result?.ReofferedCount > 0) return ("HOLD", state);
             if (row.LimitReached) return ("LIMIT", state);
             return (row.Failed ? "FAIL" : "DONE", state);
         }
-        if (row.Waiting) return ("WAIT", state);
+        if (row.Waiting || state == SshProvider.WaitingForTrust) return ("WAIT", state);
         var (progress, status) = Reading(state);
+        if (row.Host.Ssh != null && !row.Restarting && row.WorkPercent is >= 0 and < 100)
+            return (Percent(row.WorkPercent.Value), status);
         return progress == null ? ("RUN", state) : (Percent(row.WorkPercent ?? progress.Value), status);
     }
 
@@ -124,8 +126,8 @@ internal readonly struct HostColumns(int width)
         Field(progress.PadLeft(ProgressWidth == 6 ? 5 : 6), ProgressWidth) + status;
 
     internal string Header(string title) => Field(title, NameWidth) +
-        Field("WINDOWS / BUILD", WindowsWidth) +
-        Field(Compact ? "RDA VER" : "RDA VERSION", AgentWidth) +
+        Field("OS / BUILD", WindowsWidth) +
+        Field(Compact ? "AGENT" : "AGENT / SSH", AgentWidth) +
         Tail(ProgressWidth == 6 ? "PROG" : "PROGRESS", "STATUS");
 
     internal string Group(string label, string progress, string status) =>

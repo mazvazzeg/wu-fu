@@ -30,18 +30,26 @@ internal static class CustomHostEditor
             if (name == null) return null;
             AdModule.ValidateAddress(name);
             string? address = (await ConsoleForm.Field("Add custom host   " + name, "Address",
-                "Enter a DNS name or IP address without a port. IP uses agent only.", "", 253, ct, "hosts"))?.Trim();
+                "Enter a DNS name or IPv4 address without a port.", "", 253, ct, "hosts"))?.Trim();
             if (address == null) return null;
-            bool agent = true;
-            if (!IPAddress.TryParse(address, out _))
+            bool ip = IPAddress.TryParse(address, out _);
+            if (!ip) AdModule.ValidateAddress(address);
+            List<MenuItem> modes = [new("Agent only (manual enrollment)", 0, Shortcut: ""),
+                new("SSH (Linux)", 0, Shortcut: "")];
+            if (!ip) modes.Add(new("Domain (Kerberos / WinRM deployment)", 0, Shortcut: ""));
+            modes.Add(new("Linux RDA (manual enrollment)", 0, Shortcut: ""));
+            if (await ActionMenu.PickRowAsync("MANAGEMENT   " + name, modes, background, ct) is not { } mode) return null;
+            if (mode.Index == modes.Count - 1)
+                return module.AddCustom(options, name, address, false, new SshSettings(), null).Name;
+            if (mode.Index == 1)
             {
-                AdModule.ValidateAddress(address);
-                MenuItem[] modes = [new("Agent only (manual enrollment)", 0, Shortcut: ""),
-                    new("Domain (Kerberos / WinRM deployment)", 0, Shortcut: "")];
-                if (await ActionMenu.PickRowAsync("MANAGEMENT   " + name, modes, background, ct) is not { } mode) return null;
-                agent = mode.Index == 0;
+                var login = await SshMenu.PickLogin(name, null, background, ct);
+                if (login == null) return null;
+                var settings = await SshMenu.Configure(name, new(), login.Length == 0 ? null : login, background, ct, address);
+                if (settings == null) return null;
+                return module.AddCustom(options, name, address, false, settings, login.Length == 0 ? null : login).Name;
             }
-            return module.AddCustom(options, name, address, agent).Name;
+            return module.AddCustom(options, name, address, mode.Index == 0).Name;
         }
         if (key == ConsoleKey.Delete)
         {
@@ -56,13 +64,28 @@ internal static class CustomHostEditor
             return host.Name;
         }
 
+        if (key == ConsoleKey.E && host.Ssh is { } current)
+        {
+            var settings = await SshMenu.Configure(host.Name, current, host.Credential, background, ct);
+            if (settings == null) return null;
+            module.EditCustom(options, host, false, host.Credential, settings);
+            return host.Name;
+        }
         picked ??= await PickCredential(host, background, ct);
         if (picked == null) return null;
-        module.EditCustom(options, host, delete: false, credential: picked.Length == 0 ? null : picked);
+        var loginRef = picked.Length == 0 ? null : picked;
+        var ssh = host.Ssh;
+        if (ssh != null && loginRef != host.Credential)
+        {
+            ssh = await SshMenu.Configure(host.Name, ssh with { ElevationCredential = null, KeyPassphrase = null }, loginRef, background, ct);
+            if (ssh == null) return null;
+        }
+        module.EditCustom(options, host, delete: false, credential: loginRef, ssh: ssh);
         return host.Name;
     }
 
     internal static Task<string?> PickCredential(Target host, Action background, CancellationToken ct, Func<MenuOrigin>? parent = null) =>
+        host.Ssh != null ? SshMenu.PickLogin(host.Name, host.Credential, background, ct, parent) :
         CredentialManager.PickAsync(CredentialKind.Windows, host.Credential,
             "ASSIGN   " + host.Name, background, ct, parent);
 }

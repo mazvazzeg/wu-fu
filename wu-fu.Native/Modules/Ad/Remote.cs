@@ -12,6 +12,7 @@ internal static class Remote
     internal static bool CanDeploy(Target host)
     {
         if (host.Local || host.SkipReason != null) return false;
+        if (host.Ssh != null) return host.LinuxEnrolled || host.OfferedKey != null && host.Linux?.Deployable == true;
         if (!host.AgentOnly) return true;
         try { return Identity.Known(host.Name) != null; }
         catch (Exception ex) when (ex is IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException)
@@ -718,7 +719,11 @@ internal static class Remote
                 report($"Sending signed RDA {Build.FileVersion} over mutual TLS", status.Version);
                 var proof = ReleaseProof.Read(AppContext.BaseDirectory);
                 var manifest = proof.Verify();
-                if (manifest.Version != Build.AgentVersion) throw new InvalidDataException("Matching signed release required.");
+                if (manifest.Version != Build.AgentVersion || manifest.WindowsProof == null)
+                    throw new InvalidDataException("Matching unified signed release required.");
+                // Choose by authenticated capability before sending anything. Never retry
+                // a rejected upgrade with a different proof.
+                if (!status.UnifiedManifest) proof = manifest.WindowsProof;
                 string path = Path.Combine(AppContext.BaseDirectory, "wu-fu-rda.exe");
                 using var binary = File.OpenRead(path);
                 await manifest.CheckFile(path, true, ct);
@@ -809,7 +814,7 @@ internal static class Remote
         {
             options.Renewals.Observe(host, status);
             bool pendingUpgrade = older && !deploying;
-            string action = upgradedForRotation ? "Upgraded and rotated" : pendingUpgrade ? "Upgrade required" : older ? "Upgraded" :
+            string action = upgradedForRotation ? "Upgraded and rotated" : pendingUpgrade ? "RDA upgrade required" : older ? "Upgraded" :
                 !changed ? "Already paired" : mode == Mode.Connect ? "Paired" :
                 mode == Mode.Deploy ? "Installed" : "Verified";
             string message = $"{action}. RDA {status.Version} verified over mutual TLS.";

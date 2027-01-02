@@ -13,6 +13,12 @@ internal sealed class CertificateRenewal
             contacts[host.Name] = (host, expiry);
     }
 
+    internal void Observe(Target host, LinuxResponse reply)
+    {
+        if (reply.Error == null && reply.PeerExpiryUtc != default && !host.Local && host.SkipReason == null && host.Ssh != null)
+            contacts[LinuxPairing.Key(host)] = (host, reply.PeerExpiryUtc);
+    }
+
     internal static bool Due(DateTime expiryUtc, int days, DateTime nowUtc) =>
         expiryUtc > nowUtc && expiryUtc <= nowUtc.AddDays(days);
 
@@ -92,7 +98,7 @@ internal sealed class CertificateRenewal
             {
                 try
                 {
-                    var names = seen.Select(item => item.Host.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var names = seen.Select(item => LinuxPairing.Key(item.Host)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     await ControllerRotation.Run(root, options, _ => Task.FromResult(true), Log, ct, names);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -106,9 +112,14 @@ internal sealed class CertificateRenewal
             using var current = Identity.Open(File.ReadAllText(marker).Trim());
             foreach (var (host, expiry) in seen)
             {
-                if (!Due(expiry, options.RenewalDays, now) || journal?.Waiting(host.Name) == true) continue;
+                if (!Due(expiry, options.RenewalDays, now) || journal?.Waiting(LinuxPairing.Key(host)) == true) continue;
                 try
                 {
+                    if (host.Ssh != null)
+                    {
+                        await LinuxCertificates.Renew(root, host, options, current, Log, ct);
+                        continue;
+                    }
                     var pin = pins.Read(host.Name);
                     if (pin == null || pin.Pending != null || journal?.Targets.Any(t => t.Agent == pin.Fingerprint) == true) continue;
                     await RenewAgent(pins, host, options, current, pin, Log, ct);

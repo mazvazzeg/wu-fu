@@ -74,7 +74,7 @@ $enrollment = {
             if ($rule) { Remove-NetFirewallRule -Name $name }
             if ($key) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($key.Thumbprint)" -DeleteKey }
             if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
-            foreach ($file in ($proof + 'install.receipt' + 'install.receipt.tmp')) {
+            foreach ($file in ($proof + 'install.receipt' + 'install.receipt.tmp' + 'rda.log' + 'rda.log.1')) {
                 $receipt = Join-Path $dir $file
                 if (Test-Path -LiteralPath $receipt) { Remove-Item -LiteralPath $receipt -Force }
             }
@@ -115,6 +115,28 @@ $enrollment = {
         $created = $false
         $wasRunning = $svc.State -eq 'Running'
         $replace = $r.Action -in 'Deploy','Reset'
+        function Get-WuFuProfile($saved) {
+            if ($saved.FirewallProfile) { return $saved.FirewallProfile }
+            if ($saved.PrivateFirewall) { return 'Private' }
+            'Domain'
+        }
+        $ruleProfile = if ($replace) { 'Domain' } else { Get-WuFuProfile $old }
+        if ($r.Local -and $r.Action -eq 'Deploy') {
+            $ruleProfile = $r.FirewallProfile
+            if (!$ruleProfile) {
+                try {
+                    $indices = @(Find-NetRoute -RemoteIPAddress $r.Address | Select-Object -ExpandProperty InterfaceIndex -Unique)
+                    if ($indices.Count -ne 1) { throw 'No unique route.' }
+                    $profiles = @(Get-NetConnectionProfile -InterfaceIndex $indices[0])
+                    if ($profiles.Count -ne 1) { throw 'No unique network profile.' }
+                    $ruleProfile = [string]$profiles[0].NetworkCategory
+                    if ($ruleProfile -eq 'DomainAuthenticated') { $ruleProfile = 'Domain' }
+                    if ($ruleProfile -notin 'Domain','Private','Public') { throw 'Unknown network category.' }
+                } catch {
+                    throw "Cannot detect the firewall profile for $($r.Address). Specify --firewall-profile. $($_.Exception.Message)"
+                }
+            }
+        }
         if (!$replace) {
             $valid = Get-ChildItem Cert:\LocalMachine\My | Where-Object {
                 $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) -and (Get-WuFuPin $_) -eq $old.Agent
@@ -140,10 +162,7 @@ $enrollment = {
             }
             if ($wasRunning -and $r.Action -ne 'Upgrade') { Stop-WuFuService }
             if ($replace) {
-                $config = [pscustomobject]@{ Owner=$r.Owner; Agent=(Get-WuFuPin $newKey); Port=$r.Port; Address=$r.Address }
-                if ($r.Local -and $r.PrivateFirewall) {
-                    $config | Add-Member -NotePropertyName PrivateFirewall -NotePropertyValue $true
-                }
+                $config = [pscustomobject]@{ Owner=$r.Owner; Agent=(Get-WuFuPin $newKey); Port=$r.Port; Address=$r.Address; FirewallProfile=$ruleProfile }
             } else {
                 $config = $old
                 if ($newKey) { $config.Agent = Get-WuFuPin $newKey }
@@ -157,7 +176,6 @@ $enrollment = {
             }
             if (!$firewall -or $replace) {
                 if ($firewall) { Remove-NetFirewallRule -Name $name }
-                $ruleProfile = if ($config.PrivateFirewall) { 'Private' } else { 'Domain' }
                 $rule = New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile $ruleProfile -Protocol TCP -LocalPort $r.Port -RemoteAddress $r.Address -Program $exe
             }
             Start-Service -Name $name
@@ -168,7 +186,7 @@ $enrollment = {
             if ($created) { & "$env:SystemRoot\System32\sc.exe" delete $name | Out-Null }
             if ($rule) { Remove-NetFirewallRule -Name $name }
             if ($firewall -and $replace -and $old) {
-                $ruleProfile = if ($old.PrivateFirewall) { 'Private' } else { 'Domain' }
+                $ruleProfile = Get-WuFuProfile $old
                 New-NetFirewallRule -Name $name -DisplayName 'wu-fu RDA' -Direction Inbound -Action Allow -Profile $ruleProfile -Protocol TCP -LocalPort $old.Port -RemoteAddress $old.Address -Program $exe | Out-Null
             }
             if ($hadExe) { Copy-Item -LiteralPath "$stage\previous.exe" -Destination $exe -Force }

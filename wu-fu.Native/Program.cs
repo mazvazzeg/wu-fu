@@ -9,10 +9,18 @@ if (args is ["--version"] or ["--help"] or ["-h"])
 }
 try
 {
-    await ReleaseProof.VerifySelf(false);
+    var manifest = await ReleaseProof.VerifySelf(false);
     if (args is ["--verify-release"])
     {
         Bootstrap.VerifyResources();
+        string windows = Path.Combine(AppContext.BaseDirectory, "wu-fu-rda.exe");
+        if (File.Exists(windows)) await manifest.CheckFile(windows, true, default);
+        string linux = Path.Combine(AppContext.BaseDirectory, LinuxDeployment.Binary);
+        if (File.Exists(linux))
+        {
+            using var file = File.OpenRead(linux);
+            await LinuxDeployment.VerifyPayload(file, manifest, default);
+        }
         return 0;
     }
     if (args is ["--init-controller"] or ["--init-controller", "--no-config"] or ["--init-controller", "--config", _])
@@ -61,16 +69,28 @@ try
     if (options.Mode == Mode.ForgetAgent)
     {
         var host = options.Targets.Single();
-        Remote.CheckRemoval(host, options);
-        Identity.Forget(host.Name, options.AgentPin!);
+        if (host.Ssh != null)
+        {
+            var pair = LinuxPairing.Stored(host);
+            if (pair == null || pair.Agent != options.AgentPin) throw new InvalidOperationException("Linux RDA fingerprint mismatch.");
+            Remote.CheckPairingRemoval([host.Name], options);
+            pair.Forget(host);
+        }
+        else
+        {
+            Remote.CheckRemoval(host, options);
+            Identity.Forget(host.Name, options.AgentPin!);
+        }
         Console.WriteLine($"Removed the saved RDA fingerprint for {host.Name} from this controller profile.");
         return 0;
     }
     if (options.Mode == Mode.Enroll)
     {
         var host = options.Targets.Single();
-        var reply = await Remote.EnrollManual(host, options.Port, options.AgentPin!, cancellation.Token);
-        Console.WriteLine($"Paired {host.Name} with RDA {reply.Version} on {host.Address}:{options.Port} via mutual TLS.");
+        var version = host.Ssh != null
+            ? await LinuxCertificates.Register(host, options.Port, options.AgentPin!, cancellation.Token)
+            : (await Remote.EnrollManual(host, options.Port, options.AgentPin!, cancellation.Token)).Version;
+        Console.WriteLine($"Paired {host.Name} with RDA {version} on {host.Address}:{options.Port} via mutual TLS.");
         return 0;
     }
     return await Dashboard.Run(options, cancellation);

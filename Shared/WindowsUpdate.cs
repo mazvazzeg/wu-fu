@@ -3,13 +3,11 @@ using System.Runtime.InteropServices;
 
 namespace WuFu;
 
-internal sealed record PatchId(Guid Id, int Revision);
-internal sealed record PackageResult(PatchId Identity, bool Installed, string? Error = null, bool Skipped = false,
-    bool Interactive = false);
 internal sealed record Patch(string Title, string Kb, string Severity, bool Cached, PatchId? Identity = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Reoffered { get; init; }
+    internal bool PackageHeld { get; init; }
     public bool NeedsEula { get; init; }
     public bool MayPrompt { get; init; }
     public bool Interactive { get; init; }
@@ -20,7 +18,7 @@ internal sealed record Patch(string Title, string Kb, string Severity, bool Cach
     internal string Label(UpdateRoute policy) => Interactive ? "INTERACTIVE" : ManualReason(policy) != null ? "MANUAL" :
         policy.ForceInteractive && (MayPrompt || NeedsEula) ? "FORCED" : NeedsEula ? "EULA" : "";
 }
-internal sealed record ScanResult(Patch[] Updates, bool RebootRequired, string? Warning = null,
+internal record ScanResult(Patch[] Updates, bool RebootRequired, string? Warning = null,
     UpdateInfo? Info = null, string? Error = null, bool Installed = false, bool RestartScheduled = false, bool RestartVerified = false,
     Guid? RestartTicket = null, PatchId[]? Remaining = null, BootMarker? InstallBoot = null,
     PackageResult[]? Packages = null, RestoreOutcome? RestorePoint = null)

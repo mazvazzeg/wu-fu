@@ -52,6 +52,8 @@ internal sealed partial class Options
             case "force_replication": ForceReplication = !ForceReplication; break;
             case "restart_policy": AlwaysRestart = !AlwaysRestart; break;
             case "auto_rescan": AutoRescan = !AutoRescan; break;
+            case "apt_allow_removals": Route = Route with { Linux = Route.Linux with { AptAllowRemovals = !Route.Linux.AptAllowRemovals } }; break;
+            case "allow_partial_repositories": Route = Route with { Linux = Route.Linux with { PartialRepositories = !Route.Linux.PartialRepositories } }; break;
             case "auto_uninstall_rda": AutoUninstallRda = !AutoUninstallRda; break;
             case "accept_eula": Route = Route with { AcceptEula = !Route.AcceptEula }; break;
             case "interactive_updates":
@@ -78,10 +80,11 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private static readonly string[] Titles = ["Hosts", "Updates", "Plans", "History", "Options"];
     private static readonly MenuItem[] History = [new("Update reports...", ConsoleKey.Enter, Shortcut: "", Reports: true)];
     internal bool OpenHistory { get; private set; }
+    internal Target? OpenLog { get; private set; }
     private MenuItem[] Hosts =>
     [
         new("Active Directory discovery", ConsoleKey.D), new("Assessment", ConsoleKey.A),
-        new("Deploy / upgrade agent", ConsoleKey.P), new("Remove agent...", ConsoleKey.X),
+        new("Deploy / upgrade agent", ConsoleKey.P), new(context?.UninstallLabel ?? "Uninstall RDA...", ConsoleKey.U),
         new("Manage host", ConsoleKey.F4), new(view == MenuView.Updates ? "Update information" : "Host information", ConsoleKey.F3),
         new("Mark for deployment", ConsoleKey.D1), new("Mark scan-ready hosts", ConsoleKey.D2),
         new("Add host...", ConsoleKey.Insert), new("Assign credential...", ConsoleKey.C),
@@ -122,7 +125,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private static readonly MenuItem[] Host =
     [
         new("Assessment", ConsoleKey.A), new("Deploy / upgrade agent", ConsoleKey.P),
-        new("Remove agent...", ConsoleKey.X), new("Inspect service", ConsoleKey.V),
+        new("Uninstall RDA...", ConsoleKey.U), new("Inspect service", ConsoleKey.V),
         new("Connect / recover pin", ConsoleKey.C), new("Repair RDA", ConsoleKey.R),
         new("Enroll with RDA fingerprint...", ConsoleKey.E),
         new("Forget agent...", ConsoleKey.Delete),
@@ -148,6 +151,8 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         ("restore_point", "System restore point", "Off / best effort / required. Required blocks Windows Server."),
         ("accept_eula", "Accept update licenses", "Yes authorizes license acceptance during unattended installation."),
         ("interactive_updates", "Manual updates", "Skip, abort or force a silent attempt. License consent is separate."),
+        ("apt_allow_removals", "APT allow removals", "Allow APT to remove conflicting packages during upgrades. May remove services."),
+        ("allow_partial_repositories", "Allow partial repos", "APT and DNF: continue with working repositories and warn about incomplete coverage."),
         ("auto_rescan", "Install new offers", "Enter toggles automatic follow-up installs after a full selection."),
         ("max_passes", "Max install passes", $"1 to {UpdateCycle.Maximum} per host, including the first install."),
         ("auto_uninstall_rda", "Auto-uninstall RDA", "Remove paired RDA after success, including previously deployed agents.")
@@ -215,7 +220,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     {
         if (!idle && !item.Reports && !item.Plan.IsAddition() &&
             item.Plan is not (PlanCommand.Queue or PlanCommand.Load or PlanCommand.Pause or PlanCommand.Clear) &&
-            (item.Plan != PlanCommand.None || item.Key is ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.D or ConsoleKey.R))
+            (item.Plan != PlanCommand.None || item.Key is ConsoleKey.F4 or ConsoleKey.D or ConsoleKey.R))
             return Busy;
         return context?.Reason(item);
     }
@@ -236,7 +241,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         }
         return commands.Where(item => Disabled(item) == null).Select(item =>
             context?.FocusedHost is { } host && !item.Reports &&
-                item.Key is ConsoleKey.X or ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Enter
+                item.Key is ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Enter
                 ? item with { Label = item.Label + "   " + host } : item).ToArray();
     }
 
@@ -244,6 +249,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     {
         if (Disabled(item) is { } reason) { error = reason; return null; }
         Closed = true;
+        if (item.LogHost != null) { OpenLog = item.LogHost; return null; }
         if (item.Reports) { OpenHistory = true; return null; }
         if (item.Selection != SelectionCommand.None) { Selection = item.Selection; return null; }
         Plan = item.Plan;
@@ -314,7 +320,8 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
                 if (field == "save") { Save = Closed = true; break; }
                 if (field is "source" or "default_action" or "auto_upgrade" or "deploy_missing" or "force_replication" or "certificate_rotation"
                     or "restart_policy" or "auto_rescan" or "auto_uninstall_rda" or "restart_failure_action" or "smtp_tls" or "smtp_format"
-                    or "restore_point" or "auto_email_report" or "accept_eula" or "interactive_updates")
+                    or "restore_point" or "auto_email_report" or "accept_eula" or "interactive_updates"
+                    or "apt_allow_removals" or "allow_partial_repositories")
                     options.Edit(field, "");
                 else { editing = options.GlobalValues()[field]; replace = true; }
                 break;
@@ -457,7 +464,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         Edge('└', '┘');
         var reason = SettingsOpen ? idle ? null : Busy : Disabled(commands[index]);
         var target = !SettingsOpen && context?.FocusedHost is { } host &&
-            commands[index].Key is ConsoleKey.X or ConsoleKey.F3 or ConsoleKey.F4 ? "Highlighted host   " + host : null;
+            commands[index].Key is ConsoleKey.F3 or ConsoleKey.F4 ? "Highlighted host   " + host : null;
         var hint = error ?? message ?? reason ?? target ?? (editing != null ? "Enter Apply   Esc Cancel   Ctrl+U Clear" :
             SettingsOpen ? Settings[index].Hint : "Left/Right Menu    Up/Down Move    Enter Run    Esc Close");
         if (editing != null)

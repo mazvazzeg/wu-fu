@@ -31,9 +31,9 @@ internal sealed class SelectionStore(string path)
         return saved;
     }
 
-    internal bool Save(string name, ReviewSelection review, bool replace = false)
+    internal bool Save(string name, ReviewSelection review, bool replace = false, ReviewEntry? focus = null)
     {
-        var hosts = review.ScanTargets().Select(SelectionHost.From).ToArray();
+        var hosts = review.ScanTargets(focus).Select(SelectionHost.From).ToArray();
         if (hosts.Length == 0) throw new InvalidOperationException("Mark at least one computer first.");
         using var lease = PlanStore.Lock(path);
         var saved = Read();
@@ -80,27 +80,28 @@ internal sealed class SelectionStore(string path)
     }
 
     internal async Task<string?> ShowAsync(SelectionCommand command, ReviewSelection review, Action background,
-        CancellationToken ct, Func<MenuOrigin>? parent = null)
+        CancellationToken ct, Func<MenuOrigin>? parent = null, ReviewEntry? focus = null)
     {
         if (command == SelectionCommand.Save)
         {
+            string scope = review.Count > 0 ? $"{review.Count} marked computers" : focus?.Label ?? "no hosts";
             string? name = await ConsoleForm.Field("Save selection", "Selection name",
-                $"Save {review.Count} marked computers. No jobs will start.", "", 48, ct, "hosts");
+                $"Save {scope}. No jobs will start.", "", 48, ct, "hosts");
             if (name == null) return null;
-            if (!Save(name, review))
+            if (!Save(name, review, focus: focus))
             {
                 background();
                 bool visible = false;
                 var input = await ConsoleForm.Read(() => visible = Prompt.Box("REPLACE SELECTION?",
-                    $"Replace \"{name}\" with the {review.Count} currently marked computers?",
+                    $"Replace \"{name}\" with {scope}?",
                     "[Y] Replace   [Esc] Cancel", true), ct);
                 if (!visible || input.Key != ConsoleKey.Y) return "Save cancelled.";
-                Save(name, review, replace: true);
+                Save(name, review, replace: true, focus: focus);
             }
-            return $"Saved {review.Count} marked computers as \"{name}\".";
+            return $"Saved {scope} as \"{name}\".";
         }
 
-        return await LoadAsync(review, background, ct, parent);
+        return await LoadAsync(review, background, ct, parent, focus);
     }
 
     private async Task<string?> RenameAsync(HostSelection selection, CancellationToken ct)
@@ -117,7 +118,7 @@ internal sealed class SelectionStore(string path)
         }
     }
 
-    private async Task<string?> LoadAsync(ReviewSelection review, Action background, CancellationToken ct, Func<MenuOrigin>? parent)
+    private async Task<string?> LoadAsync(ReviewSelection review, Action background, CancellationToken ct, Func<MenuOrigin>? parent, ReviewEntry? focus)
     {
         int index = 0;
         var saved = Read();
@@ -126,11 +127,11 @@ internal sealed class SelectionStore(string path)
             var items = saved.Select(s => new MenuItem(s.Name, 0,
                 Shortcut: s.Hosts.Length == 1 ? "1 host" : $"{s.Hosts.Length} hosts")).ToArray();
             if (await ActionMenu.PickRowAsync("LOAD SELECTION   Replace marks", items, background, ct,
-                index, editable: true, parent: parent, insert: review.Count > 0) is not { } choice) return null;
+                index, editable: true, parent: parent, insert: review.Count > 0 || focus?.IsGroup == false) is not { } choice) return null;
             index = choice.Index;
             if (choice.Key == ConsoleKey.Insert)
             {
-                if (await ShowAsync(SelectionCommand.Save, review, background, ct) is { } result) return result;
+                if (await ShowAsync(SelectionCommand.Save, review, background, ct, focus: focus) is { } result) return result;
                 background();
                 continue;
             }

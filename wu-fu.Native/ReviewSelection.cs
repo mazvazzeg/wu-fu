@@ -133,8 +133,7 @@ internal sealed class ReviewSelection
     public void Update(Target host, Assessment outcome) =>
         Update(Row.FromAssessment(host, outcome));
 
-    public Target[] DeploymentTargets() => visible.Where(t => marked.Contains(t.Name) &&
-        Remote.CanDeploy(t)).ToArray();
+    public Target[] DeploymentTargets(ReviewEntry? focus = null) => ScanTargets(focus).Where(Remote.CanDeploy).ToArray();
 
     public int MarkReady(Readiness readiness)
     {
@@ -186,11 +185,16 @@ internal sealed class ReviewSelection
             if (previous?.marked.Contains(target.Name) == true) marked.Add(target.Name);
             if (previous?.Status(target) is { Done: true } old &&
                 old.Host.Address.Equals(target.Address, StringComparison.OrdinalIgnoreCase) &&
-                old.Host.AgentOnly == target.AgentOnly && (target.AgentOnly || old.Host.Credential == target.Credential) &&
+                old.Host.Ssh == target.Ssh && old.Host.AgentOnly == target.AgentOnly &&
+                (target.AgentOnly || old.Host.Credential == target.Credential) &&
                 old.Host.SkipReason == target.SkipReason &&
                 old.Host.Local == target.Local && old.Host.DirectoryRole == target.DirectoryRole)
             {
                 target.ReportedRole ??= old.Host.ReportedRole;
+                target.Linux ??= old.Host.Linux;
+                target.RepositoryIssues = old.Host.RepositoryIssues;
+                target.LinuxEnrolled |= old.Host.LinuxEnrolled;
+                target.OfferedKey ??= old.Host.OfferedKey;
                 target.ReportedAgent ??= old.Host.ReportedAgent;
                 if (old.Host.DirectoryWindows == target.DirectoryWindows)
                     target.ReportedWindows ??= old.Host.ReportedWindows;
@@ -316,5 +320,7 @@ internal sealed class ReviewSelection
     }
 
     // Filter the unique inventory, since the same host can appear in several groups.
-    public Target[] ScanTargets() => visible.Where(t => marked.Contains(t.Name)).ToArray();
+    public Target[] ScanTargets(ReviewEntry? focus = null) =>
+        focus is { IsGroup: false, Members.Length: 1 } && Count == 0 ? focus.Members :
+        visible.Where(t => marked.Contains(t.Name)).ToArray();
 }

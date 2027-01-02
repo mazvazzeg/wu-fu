@@ -5,13 +5,18 @@ namespace WuFu.Native;
 // A null selection means fresh scan. Empty or invalid selections must never
 // turn into permission to install every pending update.
 internal sealed record PlanTarget(string Name, string Address, bool Local,
-    Patch[]? Updates = null, UpdateRoute? Source = null, bool VerifyOnly = false, bool? Restart = null)
+    Patch[]? Updates = null, UpdateRoute? Source = null, bool VerifyOnly = false, bool? Restart = null, SshBinding? Ssh = null)
 {
-    internal Target? Match(ILookup<string, Target> inventory)
+    internal Target? Match(ILookup<string, Target> inventory, bool allowSsh = false)
     {
         var host = inventory[Name].SingleOrDefault();
-        return host != null && host.SkipReason == null && host.Local == Local &&
-            host.Address.Equals(Address, StringComparison.OrdinalIgnoreCase) ? host : null;
+        if (host == null || host.SkipReason != null || host.Local != Local ||
+            !host.Address.Equals(Address, StringComparison.OrdinalIgnoreCase)) return null;
+        if (allowSsh) return host;
+        if (Ssh == null) return host.Ssh == null ? host : null;
+        if (Local || host.Ssh != Ssh.Settings || host.Credential != Ssh.Login) return null;
+        try { return SshBinding.Capture(host) == Ssh ? Ssh.Bind(host) : null; }
+        catch (InvalidDataException) { return null; }
     }
 }
 internal sealed record PlanBinding(Guid Id, bool RemoveCompleted, Guid? LastRun);
@@ -77,7 +82,7 @@ internal sealed record NamedPlan(string Name, PlanTarget[] Hosts,
         {
             if (!prior.TryGetValue(host.Name, out var old) || old.Local != host.Local ||
                 !host.Address.Equals(old.Address, StringComparison.OrdinalIgnoreCase) ||
-                old.Source != host.Source || old.VerifyOnly != host.VerifyOnly ||
+                old.Source != host.Source || old.VerifyOnly != host.VerifyOnly || old.Ssh != host.Ssh ||
                 (host.Updates == null) != (old.Updates == null) ||
                 host.Updates != null && !host.Updates.Select(p => p.Identity).ToHashSet()
                     .SetEquals(old.Updates!.Select(p => p.Identity))) return this;
@@ -127,7 +132,7 @@ internal sealed record NamedPlan(string Name, PlanTarget[] Hosts,
         name = name.Trim();
         if (name.Length is 0 or > 60 || name.Any(char.IsControl))
             throw new InvalidDataException("Enter a plan name of 1 to 60 characters.");
-        var hosts = targets.Select(t => t.SkipReason == null ? new PlanTarget(t.Name, t.Address, t.Local) :
+        var hosts = targets.Select(t => t.SkipReason == null ? new PlanTarget(t.Name, t.Address, t.Local, Ssh: SshBinding.Capture(t)) :
             throw new InvalidDataException($"Unavailable host {t.Name}.")).ToArray();
         if (hosts.Length == 0 || hosts.SkipLast(1).Any(t => t.Local) ||
             hosts.DistinctBy(t => t.Name, StringComparer.OrdinalIgnoreCase).Count() != hosts.Length ||

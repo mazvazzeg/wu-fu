@@ -5,6 +5,7 @@ internal sealed record Row(Target Host, string State = "Queued", string Version 
     bool Restarting = false, bool LimitReached = false, UpdateCycle? Cycle = null, PatchId[]? Completed = null,
     bool ContinueQueue = false, bool Removed = false, int? WorkPercent = null, bool CleanupWarning = false)
 {
+    internal Guid? InstallOperation { get; init; }
     internal bool OnlyReoffers => !LimitReached && Result is { Error: null, ReofferedCount: > 0 } scan &&
         (scan.Warning == null || scan.Warning == InstallHistory.HoldWarning(scan.ReofferedCount));
     internal bool BlocksRestarts(PlanStore journal) =>

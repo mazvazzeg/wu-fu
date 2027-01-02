@@ -1,4 +1,4 @@
-# WU-FU 0.2.0 | Windows x64
+# WU-FU 0.2.12 | Windows x64 controller | Windows and Linux x64 agents
 # Copy to wu-fu.conf beside wu-fu.exe. With these defaults, startup is idle.
 # Press D for discovery or configure an inventory at the end of this file.
 [global]
@@ -87,6 +87,13 @@ restart_failure_threshold=1
 # F5 stops at a required reboot. Shift+F5 continues after verified reboots.
 # Partial selections and queue steps from update review use exact revisions only.
 auto_rescan=no
+# Linux only. Allow APT to remove conflicting packages required by an upgrade.
+# With no, press F in the removal preview to approve only this host and pass.
+# This can remove services. Essential-package and hold safeguards still apply.
+apt_allow_removals=no
+# After a failed refresh, use working APT or DNF repositories and warn.
+# No usable repositories still fails the scan.
+allow_partial_repositories=no
 # Remove the paired RDA after successful remote installation jobs, even if it
 # was already installed. Keep it for failed, incomplete, reboot-pending or HOLD work.
 auto_uninstall_rda=no
@@ -188,22 +195,45 @@ port=54322
 # domain credential unless their own host definition overrides it.
 # Create the Windows entry named example.test under the controller user
 # before unattended use. Missing entries prompt during interactive startup.
-# SSH references are reserved for the Linux provider.
 # Uncomment and edit these lines to discover a specific OU at startup.
 # [domain:example.test]
 # credential=example.test
 # dn="OU=Workstations,DC=example,DC=test"
 
 # Custom hosts appear even outside static groups. F2 or Insert adds a host,
-# C assigns a Windows credential for domain management. Delete removes a custom host.
+# C assigns a login for domain or SSH management. Delete removes a custom host.
 # Shift+F9 writes the changes. Keep names stable for pins.
-# IPv4 addresses imply management=agent. DNS names default to management=kerberos.
+# Without management=, IPv4 defaults to agent and DNS names default to kerberos.
 # Agent-only hosts use mutual TLS, ignore credential= and never use WinRM.
 # Pair via F4 then E. Install and remove locally. P upgrades paired 0.2+ agents.
-# On trusted Private networks add --firewall-profile private to --install.
+# Manual RDA install detects the firewall profile or accepts --firewall-profile.
 # [host:SHOP01]
 # address=192.0.2.42
 # management=agent
+#
+# Linux SSH assessment and APT/DNF updates. Use SSH password or private key credentials.
+# Installing and rebooting require root, sudo or su. Verify the host key before queueing.
+# S scans, Enter reviews. APT refresh requires root, sudo or su. Otherwise it uses cached indexes.
+# Mark hosts and press A. Verify each new fingerprint before pressing Y to trust it.
+# Optional Linux RDA on x86_64 glibc + systemd. P deploys over SSH with root privileges.
+# Allow TCP 54322 (global RDA port) from the controller. SSH port below is for setup.
+# After pairing, P and automatic upgrades on scan use signed packages over mutual TLS.
+# SSH login and root access are needed for agent deployment, removal and direct SSH installs.
+# Paired RDA updates, log viewing and signed upgrades use mutual TLS.
+# For local --install, omit SSH credentials and register the RDA pin with F4, R.
+# Both agent types share the controller certificate renewal and rotation settings.
+# Omit optional password references when unnecessary. See docs/ssh.md.
+# [host:WEB01]
+# address=192.0.2.20
+# management=ssh
+# Optional for first SSH deployment. Check the suggested controller IPv4 if using NAT.
+# With no active UFW or firewalld the RDA itself filters connections by this IP.
+# firewall_controller_ip=192.0.2.10
+# port=22
+# credential=linux-login
+# elevation=sudo
+# elevation_credential=linux-sudo
+# key_passphrase_credential=linux-key-passphrase
 #
 # Optional static domain hosts and groups. Remove the domain section for static only.
 # [host:FS01]

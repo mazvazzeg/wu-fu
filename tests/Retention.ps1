@@ -21,6 +21,11 @@ try {
         $dir = Join-Path $stage $base
         New-Item -ItemType Directory -Path (Join-Path $dir 'wu-fu.Native') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $dir 'wu-fu.Native\wu-fu.exe') -Value 'test'
+        New-Item -ItemType Directory -Path (Join-Path $dir 'dotnet') | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'dotnet\SSH-NOTICES.txt') -Value 'test'
+        New-Item -ItemType Directory -Path (Join-Path $dir 'wu-fu.LinuxRda') | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'wu-fu.LinuxRda\wu-fu-rda-linux-x64') -Value 'test'
+        Set-Content -LiteralPath (Join-Path $dir 'dotnet\LINUX-THIRD-PARTY-NOTICES.TXT') -Value 'test'
         foreach ($file in 'wu-fu-sha256sums.txt','wu-fu-sha256sums.txt.sig') {
             Set-Content -LiteralPath (Join-Path $dir $file) -Value 'test'
             Set-Content -LiteralPath (Join-Path $dir "wu-fu.Native\$file") -Value 'test'

@@ -63,11 +63,24 @@ internal static class Identity
         lock (Gate)
         {
             using var exclusive = LockProfile();
-            Pins.Forget(pins, name =>
+            var linux = pins.Where(pin => LinuxPairing.ValidEndpoint(pin.Host)).ToArray();
+            foreach (var item in linux)
+            {
+                var current = LinuxPairing.Read(Root, item.Host);
+                if (current == null || current.Agent != item.Fingerprint || current.Pending != item.Pending)
+                    throw new InvalidOperationException("Linux pairing changed. Review it again.");
+            }
+            Pins.Forget(pins.Except(linux).ToArray(), name =>
             {
                 ControllerRotation.Forget(Root, name);
                 removed?.Invoke(name);
             });
+            foreach (var item in linux)
+            {
+                ControllerRotation.Forget(Root, item.Host);
+                File.Delete(LinuxPairing.PathFor(Root, item.Host));
+                removed?.Invoke(item.Host);
+            }
         }
     }
 
@@ -79,11 +92,11 @@ internal static class Identity
             throw new InvalidOperationException("Resume certificate rotation in Controller options with C first.");
     }
 
-    internal static void WithProfile(string root, Action action)
+    internal static void WithProfile(string root, Action action, bool rotating = true)
     {
         lock (Gate)
         {
-            using var exclusive = LockProfile(rotating: true, root);
+            using var exclusive = LockProfile(rotating, root);
             action();
         }
     }
@@ -108,7 +121,7 @@ internal static class Identity
         {
             using var exclusive = LockProfile(rotating: true);
             using var cert = Open(ControllerPin);
-            return ControllerArchive.Capture(cert, Pins.List(), ControllerRotation.Pending(Root));
+            return ControllerArchive.Capture(cert, Pins.List(), ControllerRotation.Pending(Root), LinuxPairing.List(Root));
         }
     }
 
@@ -135,7 +148,7 @@ internal static class Identity
             string path = Path.Combine(Root, "controller.sha256");
             using var exclusive = LockProfile();
             if (File.Exists(path)) return Open(File.ReadAllText(path).Trim());
-            if (Pins.List().Length != 0)
+            if (Pins.List().Length != 0 || LinuxPairing.List(Root).Length != 0)
                 throw new InvalidOperationException("This profile already contains agent pins. Restore the controller before creating a new identity.");
             var stored = CreateStored(months);
             Save(path, Protocol.Pin(stored));

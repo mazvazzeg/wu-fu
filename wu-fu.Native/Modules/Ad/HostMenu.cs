@@ -80,8 +80,8 @@ internal static class HostMenu
             bool enabled = !busy && confirmation == null;
             new CommandBar(false, enabled, enabled, false, false, false, false, false, enabled, false).Draw();
             if (confirmation != null)
-                confirmVisible = Prompt.Box(pending == ConsoleKey.X ? "UNINSTALL RDA" : "CONFIRM HOST ACTION",
-                    host.Label + "\n" + confirmation.Trim(), "[Y] Confirm    [Esc] Cancel", pending == ConsoleKey.X);
+                confirmVisible = Prompt.Box(pending == ConsoleKey.U ? "UNINSTALL RDA" : "CONFIRM HOST ACTION",
+                    host.Label + "\n" + confirmation.Trim(), "[Y] Confirm    [Esc] Cancel", pending == ConsoleKey.U);
         }
 
         void Report(string message, string? version = null)
@@ -97,7 +97,7 @@ internal static class HostMenu
         while (!ct.IsCancellationRequested)
         {
             Draw();
-            var key = remove ? new ConsoleKeyInfo('x', ConsoleKey.X, false, false, false) : await ReadKey(ct);
+            var key = remove ? new ConsoleKeyInfo('u', ConsoleKey.U, false, false, false) : await ReadKey(ct);
             remove = false;
             if (pending == null && Options.SaveShortcut(key))
             {
@@ -108,6 +108,7 @@ internal static class HostMenu
             {
                 var menu = new CommanderMenu(options, MenuView.Host, context: CommandContext.Host(host));
                 var command = await menu.ShowAsync(() => Draw(), ct, key.Key == ConsoleKey.F2);
+                if (menu.OpenLog != null) await AgentLogView.Show(host, options.Port, ct);
                 if (menu.OpenCredentials) await CredentialManager.ShowAsync(ct, options);
                 if (menu.OpenController) await PairingManager.Show(options, Changed, ct);
                 if (menu.Save) messages.Add(await options.ConfirmSaveAsync(ct));
@@ -138,7 +139,7 @@ internal static class HostMenu
                 }
                 if (key.Key == ConsoleKey.Home) { scroll = int.MaxValue; continue; }
                 if (key.Key == ConsoleKey.End) { scroll = 0; continue; }
-                if (host.AgentOnly && key.Key is ConsoleKey.R or ConsoleKey.X or ConsoleKey.K)
+                if (host.AgentOnly && key.Key is ConsoleKey.R or ConsoleKey.U or ConsoleKey.K)
                 {
                     messages.Add(Remote.ManualService);
                     continue;
@@ -154,7 +155,7 @@ internal static class HostMenu
                 {
                     ConsoleKey.P => " Deploy or upgrade the RDA on this host without scanning?",
                     ConsoleKey.R => " Reinstall this controller's agent and preserve settings?",
-                    ConsoleKey.X => "Remove the RDA service, executable, settings, firewall rule, certificate and local pairing?",
+                    ConsoleKey.U => "Remove the RDA service, executable, settings, firewall rule, certificate and local pairing?",
                     ConsoleKey.K when host.CredentialTarget != null => " Save or replace this credential for ALL hosts that share it?",
                     _ => null
                 };
@@ -162,7 +163,7 @@ internal static class HostMenu
             }
             try
             {
-                if (key.Key == ConsoleKey.X)
+                if (key.Key == ConsoleKey.U)
                 {
                     messages.Clear();
                     assessment = await Remote.Uninstall(host, options, Report, ct);
@@ -212,7 +213,7 @@ internal static class HostMenu
             {
                 if (key.Key is not (ConsoleKey.K or ConsoleKey.Delete)) assessment = new(Readiness.Issue, e.Message);
                 messages.Add("Failed: " + e.Message);
-                if (key.Key == ConsoleKey.X) UpdateLog.Write(new Row(host, "Uninstall failed. " + e.Message, Done: true, Failed: true), null);
+                if (key.Key == ConsoleKey.U) UpdateLog.Write(new Row(host, "Uninstall failed. " + e.Message, Done: true, Failed: true), null);
                 if (direct) return assessment;
                 scroll = 0;
             }

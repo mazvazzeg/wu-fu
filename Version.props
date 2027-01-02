@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
-    <Version>0.2.0</Version>
-    <BuildDate>20261231</BuildDate>
-    <BuildNumber>91</BuildNumber>
+    <Version>0.2.12</Version>
+    <BuildDate>20270102</BuildDate>
+    <BuildNumber>113</BuildNumber>
   </PropertyGroup>
 </Project>

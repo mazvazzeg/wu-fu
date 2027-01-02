@@ -85,6 +85,17 @@ Test-Decision Repair 'No verifiable enrollment'
     $observed = @{}
     function Get-FileHash { @{Hash='expected'} }
     function Get-NetFirewallRule {}
+    function Find-NetRoute {
+        param($RemoteIPAddress)
+        if ($RemoteIPAddress -ne '192.0.2.10' -or !$detect) { throw 'Unexpected route lookup' }
+        foreach ($index in $interfaces) { [pscustomobject]@{InterfaceIndex=$index} }
+    }
+    function Get-NetConnectionProfile {
+        param($InterfaceIndex)
+        if ($InterfaceIndex -ne 7) { throw 'Unexpected interface' }
+        foreach ($category in $categories) { [pscustomobject]@{NetworkCategory=$category} }
+    }
+    $detect = $false
     function New-Item { $observed.created = $true }
     function New-SelfSignedCertificate {
         param($KeyExportPolicy,$NotAfter)
@@ -118,12 +129,33 @@ Test-Decision Repair 'No verifiable enrollment'
     }
     Write-Output 'PASS simulated fresh install, checksum, controller pin, service and restricted firewall'
     $fresh.Local = $true
-    $fresh.PrivateFirewall = $true
-    $null = & $install $fresh 'C:\release'
-    if (!$observed.config.PrivateFirewall -or $observed.rule -ne "Private 192.0.2.10 45123 $binary") {
-        throw 'Incorrect manual Private firewall scope'
+    function Test-WuFuProfile($expected) {
+        $observed.Clear()
+        $null = & $install $fresh 'C:\release'
+        if ($observed.config.FirewallProfile -ne $expected -or $observed.rule -ne "$expected 192.0.2.10 45123 $binary") {
+            throw "Incorrect manual firewall scope for $expected"
+        }
     }
-    Write-Output 'PASS simulated local install with controller-only Private rule'
+    foreach ($profileName in 'Private','Public','Domain','Domain,Private','Any') {
+        $fresh.FirewallProfile = $profileName
+        Test-WuFuProfile $profileName
+    }
+    $fresh.FirewallProfile = $null
+    $detect = $true
+    # Find-NetRoute returns the local address and the route on the same interface.
+    $interfaces = 7,7
+    foreach ($categories in 'DomainAuthenticated','Private','Public') {
+        Test-WuFuProfile ($categories -replace 'DomainAuthenticated','Domain')
+    }
+    foreach ($case in @(@{nic=@();net='Private'},@{nic=7,9;net='Public'},@{nic=7;net=@()},
+        @{nic=7;net='Unknown'},@{nic=7;net='Public','Private'})) {
+        $interfaces = $case.nic
+        $categories = $case.net
+        $observed.Clear()
+        try { & $install $fresh 'C:\release'; throw 'Ambiguous detection accepted' }
+        catch { if ($_.Exception.Message -notlike '*--firewall-profile*' -or $observed.Count) { throw } }
+    }
+    Write-Output 'PASS route-based and explicit local firewall profiles, controller scope and safe detection failures'
 }
 
 # Exercise the full upgrade path with a real sharing lock on a temporary file.
@@ -207,6 +239,25 @@ try {
             throw 'Legacy domain upgrade did not retain the pairing and install the new signed files'
         }
         Write-Output 'PASS simulated domain upgrade from 0.1.5 without installed signature files'
+
+        # A missing rule is recreated from saved settings, even if the network has changed.
+        function Get-NetFirewallRule {}
+        function Find-NetRoute { throw 'Upgrade should never reselect a profile' }
+        function New-NetFirewallRule {
+            param($Profile,$RemoteAddress,$LocalPort,$Program)
+            $calls.Add("$Profile $RemoteAddress $LocalPort $Program")
+        }
+        $update.Local = $true
+        foreach ($expected in 'Domain','Private','Domain,Private','Public','Any') {
+            if ($expected -eq 'Private') { $inventory.PrivateFirewall = $true }
+            elseif ($expected -ne 'Domain') { $inventory.FirewallProfile = $expected }
+            $calls.Clear()
+            $null = & $upgrade $update 'C:\stage'
+            if ($calls.Count -ne 4 -or $calls[2] -ne "$expected 192.0.2.10 45123 $binary") {
+                throw "Incorrect restored firewall rule for $expected"
+            }
+        }
+        Write-Output 'PASS upgrade restores missing rules with saved and legacy firewall profiles'
     }
 } finally { [IO.File]::Delete($guardFile) }
 
@@ -225,7 +276,7 @@ function Remove-NetFirewallRule { $script:removed.Add('rule') }
 function Remove-Item { param($LiteralPath,[switch]$Force); $script:removed.Add([IO.Path]::GetFileName($LiteralPath)) }
 $mock = [scriptblock]::Create($check.ToString().Replace('[IO.Directory]::Delete($dir)', 'throw "Unexpected directory deletion"'))
 $result = & $mock $request $null
-if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,agent.json') {
+if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,rda.log,rda.log.1,agent.json') {
     throw "Unexpected uninstall $result $removed"
 }
 Write-Output 'PASS simulated paired removal preserves other files'
@@ -234,7 +285,10 @@ Write-Output 'PASS simulated paired removal preserves other files'
     $script:present = $true
     $removed.Clear()
     $version = '0.1.5.85'
-    function Test-Path { param($LiteralPath); $LiteralPath -notlike '*\wu-fu-sha256sums.txt*' }
+    function Test-Path {
+        param($LiteralPath)
+        $LiteralPath -notlike '*\wu-fu-sha256sums.txt*' -and $LiteralPath -notlike '*\rda.log*'
+    }
     function Copy-Item { throw 'Uninstall must not stage a package' }
     function Get-FileHash { throw 'Uninstall must not hash an update package' }
     $result = & $mock $request $null
@@ -267,7 +321,7 @@ try {
     }
     $localRemove = [scriptblock]::Create($mock.ToString().Replace('[IO.File]::Open($settings,', '[IO.File]::Open($guardFile,'))
     $result = & $localRemove $request $null
-    if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,TESTKEY,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,agent.json') {
+    if ($result -ne 'Removed' -or ($removed -join ',') -ne 'stop,service,rule,TESTKEY,wu-fu-rda.exe,wu-fu-sha256sums.txt,wu-fu-sha256sums.txt.sig,install.receipt,install.receipt.tmp,rda.log,rda.log.1,agent.json') {
         throw "Unexpected local uninstall $result $removed"
     }
     Write-Output 'PASS simulated local removal deletes only the paired certificate and agent resources'

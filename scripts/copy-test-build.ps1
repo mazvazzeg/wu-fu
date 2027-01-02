@@ -7,9 +7,10 @@ $agent = Join-Path $Stage 'wu-fu.Rda\wu-fu-rda.exe'
 $sample = Join-Path $Stage 'wu-fu.conf.SAMPLE'
 $checksums = Join-Path $Stage 'wu-fu-sha256sums.txt'
 $signature = "$checksums.sig"
-$files = Get-FileHash -LiteralPath $controller, $agent -Algorithm SHA256
+$linuxAgent = Join-Path $Stage 'wu-fu.LinuxRda\wu-fu-rda-linux-x64'
+$files = Get-FileHash -LiteralPath $controller, $agent, $linuxAgent -Algorithm SHA256
 $expected = @($files | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" })
-if (Compare-Object $expected (Get-Content -LiteralPath $checksums | Select-Object -Skip 1)) {
+if (Compare-Object $expected (Get-Content -LiteralPath $checksums | Where-Object { !$_.StartsWith('#') }) -CaseSensitive) {
     throw 'Staged executables do not match the release checksums.'
 }
 foreach ($binary in $controller, $agent) {

@@ -16,7 +16,7 @@ internal readonly record struct CommandBar(bool Help, bool Actions, bool Info, b
     {
         var entry = review.Entries.ElementAtOrDefault(selected);
         var host = updates?.Host ?? (entry is { IsGroup: false } ? entry.Members[0] : null);
-        Target[] scope = updates == null ? review.ScanTargets() : [updates.Host];
+        Target[] scope = updates == null ? review.ScanTargets(entry) : [updates.Host];
         bool eligible = installer && !status.Saved && scope.Length > 0 && (updates?.CanQueue ?? true) &&
             scope.All(t => t.SkipReason == null) && WorkPool.IdleTargets(scope, active ?? []).Length == scope.Length;
         bool inHold = hold != null && scope.Any(hold.Contains);

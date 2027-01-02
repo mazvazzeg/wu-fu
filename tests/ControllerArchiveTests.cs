@@ -25,6 +25,10 @@ internal static class ControllerArchiveTests
 
         try
         {
+            string endpoint = "linux.example.test:2222";
+            var sshKey = new SshPin("ssh-ed25519", "SHA256:" + new string('A', 43));
+            var linux = new LinuxPairing(sshKey, new string('B', 64), new string('A', 64));
+            var manual = new LinuxPairing(null, new string('C', 64));
             using (var source = Identity.CreateCertificate())
             {
                 using var sourceStore = new X509Store(StoreName.My, StoreLocation.CurrentUser);
@@ -39,7 +43,9 @@ internal static class ControllerArchiveTests
                         "duplicate host rejected");
                     Reject(() => ControllerArchive.Capture(source, [new("../test", entries[0].Fingerprint)]).Dispose(), "unsafe host rejected");
                     Reject(() => ControllerArchive.Capture(source, [new("host", null)]).Dispose(), "unreadable pins prevent incomplete backups");
-                    using var snapshot = ControllerArchive.Capture(fromStore, entries);
+                    Reject(() => ControllerArchive.Capture(fromStore, entries, linux: [new("../test:22", linux)]).Dispose(),
+                        "invalid Linux endpoint rejected");
+                    using var snapshot = ControllerArchive.Capture(fromStore, entries, linux: [new(endpoint, linux), new("web:22", manual)]);
                     Reject(() => snapshot.Write(path, "short"), "short backup passphrase rejected");
                     Reject(() => snapshot.Write(Path.Combine(root.FullName, "wu-fu.conf"), password), "configuration cannot serve as backup");
                     snapshot.Write(path, password);
@@ -61,7 +67,7 @@ internal static class ControllerArchiveTests
             bytes[^1] ^= 1;
             File.WriteAllBytes(path, bytes);
             using var backup = ControllerArchive.Read(path, password);
-            check(backup.Fingerprint == owner && backup.Count == 2, "backup verifies the original controller key and exact fingerprint");
+            check(backup.Fingerprint == owner && backup.Count == 4, "backup verifies the original controller key and exact fingerprint");
             File.WriteAllText(controller, new string('D', 64));
             Reject(() => backup.Restore(root.FullName), "restore never replaces a different controller");
             File.Delete(controller);
@@ -71,9 +77,17 @@ internal static class ControllerArchiveTests
                 "failed preflight leaves identity and unrelated pins untouched");
             File.Delete(pins.PathFor("outside"));
 
-            check(backup.Restore(root.FullName) == 2 && File.ReadAllText(controller) == owner &&
+            var ssh = LinuxPairing.Pins(root.FullName);
+            var conflict = sshKey with { Algorithm = "ssh-rsa" };
+            ssh.Trust(endpoint, conflict);
+            Reject(() => backup.Restore(root.FullName), "restore never replaces a conflicting SSH key");
+            ssh.Forget(endpoint, conflict);
+            check(backup.Restore(root.FullName) == 4 && File.ReadAllText(controller) == owner &&
                 pins.List().SequenceEqual(entries) && backup.Restore(root.FullName) == 0,
                 "restore persists the original identity and is idempotent");
+            check(ssh.Read(endpoint) == sshKey && LinuxPairing.Read(root.FullName, endpoint) == linux &&
+                LinuxPairing.Read(root.FullName, "web:22") == manual && LinuxPairing.List(root.FullName).Length == 2,
+                "backup restores SSH-bound and manual Linux pairings including pending renewal");
             using var restored = Protocol.Find(StoreLocation.CurrentUser, owner) ?? throw new Exception("Missing restored key");
             using var second = ControllerArchive.Capture(restored, pins.List());
             check(second.Fingerprint == owner, "restored key permits future encrypted backups");

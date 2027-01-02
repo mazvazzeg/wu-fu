@@ -11,7 +11,10 @@ internal static class FilterTests
         var missing = Host("missing", "Workstations");
         var other = Host("other", "Workstations");
         var view = new ReviewSelection([old, good, missing, other]);
-        view.Update(old, new(Readiness.Upgrade, "Upgrade required"));
+        view.Update(old, new(Readiness.Upgrade, "Older agent"));
+        check(Dashboard.HostStatus(old, view.Status(old)).Text == "RDA upgrade required" &&
+            Dashboard.TaskLabel(Dashboard.TreeAction.Deploy, null, 0) + " queued" == "RDA Deploy queued",
+            "RDA upgrade and deployment labels distinguish agent work from package updates");
         view.Update(good, new(Readiness.Scan, "Ready"));
         view.Update(missing, new(Readiness.Deploy, "Deploy"));
         view.Toggle(0);

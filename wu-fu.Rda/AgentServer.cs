@@ -12,7 +12,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
     Action scheduleRestart, Func<MachineRole>? readRole = null, Func<DcHealth>? readHealth = null,
     Func<bool>? pendingRestart = null, ReceiptStore? receipts = null, Func<string>? bootTime = null,
     Func<PostBootSync, DcHealth>? readPostBootHealth = null, string? settingsPath = null, AgentCertificates? agentKeys = null,
-    AgentUpgrade? upgrades = null)
+    AgentUpgrade? upgrades = null, AgentLog? log = null)
 {
     private X509Certificate2 currentCertificate = certificate;
     private readonly X509Certificate2 initialCertificate = certificate;
@@ -79,9 +79,11 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
 
     private ScanResult Execute(Request request, ChannelWriter<string>? events)
     {
+        void Log(string message) => log?.Write(message, request.Operation);
         try
         {
             using var activity = BeginActivity();
+            Log($"Starting {request.Action} | selected={request.Updates?.Length ?? 0}");
             if (request.Installing && receipts != null)
             {
                 // Invalidate the previous operation before touching Windows Update.
@@ -91,7 +93,10 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 lock (gate) receipt = started;
             }
             var before = request is { Action: "install-stream", Restart: true } && receipts != null ? Boot() : null;
-            var result = execute(request, events == null ? null : message => events.TryWrite(message));
+            var result = execute(request, events == null ? null : message => { Log(message); events.TryWrite(message); });
+            Log($"{request.Action} | offered={result.Updates.Length} | installed={result.Installed} | reboot={result.RebootRequired}" +
+                (result.Warning == null ? "" : $" | Warning: {result.Warning}") +
+                (result.Error == null ? "" : $" | Error: {result.Error}"));
             if (!request.Installing) return result;
             if (request is { Action: "install-stream", Restart: true } &&
                 result.SuccessfulPass(request.Updates!))
@@ -109,6 +114,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
             }
             return result;
         }
+        catch (Exception ex) { Log($"{request.Action} failed | {ex.GetType().Name} 0x{ex.HResult:X8}"); throw; }
         finally { events?.TryComplete(); }
     }
 
@@ -138,6 +144,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 throw new InvalidOperationException("No matching completed install awaiting restart.");
             Consume();
             scheduleRestart();
+            log?.Write("Scheduled restart after installation", receipt?.Operation);
         }
     }
 
@@ -152,6 +159,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 throw new InvalidOperationException("Windows Update no longer reports a pending restart. Rescan.");
             Consume();
             scheduleRestart();
+            log?.Write("Scheduled pending restart");
         }
     }
     public int Port { get; private set; }
@@ -359,6 +367,16 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                 }
                 finally { lock (gate) receiving = false; }
             }
+            else if (request == new Request(AgentLog.Current) || request == new Request(AgentLog.Previous))
+            {
+                try
+                {
+                    reply = log == null ? reply with { Error = "RDA logging unavailable." } :
+                        reply with { Log = await log.Read(request.Action == AgentLog.Previous, deadline.Token) };
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                { reply = reply with { Error = "Cannot read the Windows RDA log." }; }
+            }
             else if (request.ValidOperation)
             {
                 deadline.CancelAfter(TimeSpan.FromMinutes(request.Installing ? 180 : 30));
@@ -456,6 +474,7 @@ internal sealed class AgentServer(X509Certificate2 certificate, string owner, Fu
                         {
                             Role = role, Busy = status ? Busy() : UpdateBusy(),
                             CanUpgrade = status && upgrades != null, Upgrading = status && Upgrading,
+                            UnifiedManifest = status && upgrades != null,
                             CanRotate = status && settingsPath != null,
                             CanRenew = status && settingsPath != null && agentKeys != null
                         };

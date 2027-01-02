@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    <MicrosoftPackageVersion>10.0.16</MicrosoftPackageVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="System.DirectoryServices.Protocols" Version="$(MicrosoftPackageVersion)" />
+    <PackageVersion Include="System.ServiceProcess.ServiceController" Version="$(MicrosoftPackageVersion)" />
+    <PackageVersion Include="SSH.NET" Version="2026.0.1" />
+    <!-- SSH.NET otherwise selects the 8.x logging and dependency injection libraries. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(MicrosoftPackageVersion)" />
+  </ItemGroup>
+</Project>

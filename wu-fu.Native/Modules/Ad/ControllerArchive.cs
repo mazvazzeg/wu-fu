@@ -9,7 +9,7 @@ namespace WuFu.Native;
 internal sealed class ControllerArchive : IDisposable
 {
     private sealed record Payload(DateTimeOffset Created, byte[] Certificate, AgentPin[] Pairings,
-        byte[] Pfx, byte[] Secret, ControllerRotation.Journal? Rotation, byte[]? OtherPfx);
+        byte[] Pfx, byte[] Secret, ControllerRotation.Journal? Rotation, byte[]? OtherPfx, LinuxPairing.Entry[]? Linux = null);
 
     private static ReadOnlySpan<byte> Magic => "WUFU-CTRL-1"u8;
     private const int SaltSize = 16, NonceSize = 12, TagSize = 16, Iterations = 600_000;
@@ -17,7 +17,8 @@ internal sealed class ControllerArchive : IDisposable
     private readonly Payload data;
     internal string Fingerprint { get; }
     internal DateTimeOffset Created => data.Created;
-    internal int Count => data.Pairings.Length;
+    private LinuxPairing.Entry[] Linux => data.Linux ?? [];
+    internal int Count => data.Pairings.Length + Linux.Length;
     internal ControllerRotation.Journal? Rotation => data.Rotation;
     private string? OtherPin => Rotation == null ? null : Rotation.Next == Fingerprint ? Rotation.Previous : Rotation.Next;
     internal DateTime Expires { get; }
@@ -43,7 +44,7 @@ internal sealed class ControllerArchive : IDisposable
             payload.Created == default || payload.Secret?.Length != 32 || payload.Pfx is not { Length: > 0 and <= 131072 } ||
             X509Certificate2.GetCertContentType(payload.Certificate) != X509ContentType.Cert)
             throw new InvalidDataException("Invalid controller backup.");
-        using var cert = new X509Certificate2(payload.Certificate);
+        using var cert = X509CertificateLoader.LoadCertificate(payload.Certificate);
         Fingerprint = Protocol.Pin(cert);
         Expires = cert.NotAfter;
         if (!Protocol.Matches(cert, Fingerprint, Protocol.Client) || cert.Subject != "CN=wu-fu controller")
@@ -55,6 +56,12 @@ internal sealed class ControllerArchive : IDisposable
                 pin.Pending != null && (!Protocol.IsPin(pin.Pending) || pin.Pending == pin.Fingerprint))
                 throw new InvalidDataException("An agent pairing is invalid, unreadable or duplicated. Inspect controller options.");
         }
+        foreach (var item in Linux)
+        {
+            if (item?.Endpoint == null || !LinuxPairing.ValidEndpoint(item.Endpoint) || !names.Add(item.Endpoint) || item.Pair == null)
+                throw new InvalidDataException("Invalid or duplicate Linux pairing.");
+            item.Pair.Validate();
+        }
         // Validate in memory before writing a backup or offering to import it.
         using var test = Import(X509KeyStorageFlags.EphemeralKeySet);
         ValidateKey(test, Fingerprint);
@@ -63,7 +70,7 @@ internal sealed class ControllerArchive : IDisposable
             ControllerRotation.Validate(Rotation);
             if (Fingerprint != Rotation.Previous && Fingerprint != Rotation.Next ||
                 data.OtherPfx is not { Length: > 0 and <= 131072 } ||
-                Rotation.Targets.Any(t => !data.Pairings.Any(p =>
+                Rotation.Targets.Any(t => t.Linux ? !Linux.Any(p => p.Endpoint == t.Host && p.Pair.Agent == t.Agent) : !data.Pairings.Any(p =>
                     p.Host.Equals(t.Host, StringComparison.OrdinalIgnoreCase) && p.Fingerprint == t.Agent)))
                 throw new InvalidDataException("Rotation does not match the saved controller and pairings.");
             using var other = Import(X509KeyStorageFlags.EphemeralKeySet, data.OtherPfx);
@@ -74,14 +81,15 @@ internal sealed class ControllerArchive : IDisposable
 
     private X509Certificate2 Import(X509KeyStorageFlags flags, byte[]? pfx = null)
     {
-        var certificates = new X509Certificate2Collection();
-        certificates.Import(pfx ?? data.Pfx, Convert.ToHexString(data.Secret), flags);
+        var certificates = X509CertificateLoader.LoadPkcs12Collection(
+            pfx ?? data.Pfx, Convert.ToHexString(data.Secret), flags);
         if (certificates.Count == 1) return certificates[0];
         foreach (var cert in certificates) cert.Dispose();
         throw new InvalidDataException("Expected one controller identity.");
     }
 
-    internal static ControllerArchive Capture(X509Certificate2 cert, AgentPin[] pins, ControllerRotation.Journal? rotation = null)
+    internal static ControllerArchive Capture(X509Certificate2 cert, AgentPin[] pins, ControllerRotation.Journal? rotation = null,
+        LinuxPairing.Entry[]? linux = null)
     {
         ValidateKey(cert, Protocol.Pin(cert));
         var secret = RandomNumberGenerator.GetBytes(32);
@@ -94,7 +102,7 @@ internal sealed class ControllerArchive : IDisposable
                 using var second = Identity.Open(rotation.Next == Protocol.Pin(cert) ? rotation.Previous : rotation.Next);
                 other = second.Export(X509ContentType.Pfx, Convert.ToHexString(secret));
             }
-            return new(new(DateTimeOffset.UtcNow, cert.RawData, pins.ToArray(), pfx, secret, rotation, other));
+            return new(new(DateTimeOffset.UtcNow, cert.RawData, pins.ToArray(), pfx, secret, rotation, other, linux?.ToArray()));
         }
         catch
         {
@@ -206,6 +214,15 @@ internal sealed class ControllerArchive : IDisposable
                 (!string.Equals(saved.Fingerprint, item.Fingerprint, StringComparison.OrdinalIgnoreCase) || saved.Pending != item.Pending))
                 throw new InvalidOperationException($"Conflicting fingerprint for {item.Host}. Nothing restored.");
 
+        var linux = LinuxPairing.List(root).ToDictionary(e => e.Endpoint, e => e.Pair);
+        var ssh = LinuxPairing.Pins(root);
+        if (!configured && linux.Keys.Except(Linux.Select(e => e.Endpoint)).Any())
+            throw new InvalidOperationException("Unassigned Linux pairings already exist in this profile.");
+        foreach (var item in Linux)
+            if (linux.TryGetValue(item.Endpoint, out var savedLinux) && savedLinux != item.Pair ||
+                item.Pair.HostKey != null && ssh.Read(item.Endpoint) is { } known && known != item.Pair.HostKey)
+                throw new InvalidOperationException($"Conflicting Linux or SSH fingerprint for {item.Endpoint}. Nothing restored.");
+
         using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
         store.Open(OpenFlags.ReadWrite);
         var added = new List<string>();
@@ -233,13 +250,24 @@ internal sealed class ControllerArchive : IDisposable
                 pins.Write(pin, overwrite: false);
                 added.Add(file);
             }
+            foreach (var item in Linux)
+            {
+                if (linux.ContainsKey(item.Endpoint)) continue;
+                if (item.Pair.HostKey is { } key && ssh.Read(item.Endpoint) == null)
+                {
+                    ssh.Trust(item.Endpoint, key);
+                    added.Add(ssh.FileFor(item.Endpoint));
+                }
+                item.Pair.Save(root, item.Endpoint, overwrite: false);
+                added.Add(LinuxPairing.PathFor(root, item.Endpoint));
+            }
             if (Rotation != null)
             {
                 ControllerRotation.Save(journal, Rotation);
                 added.Add(journal);
             }
             if (!configured) Identity.Save(path, Fingerprint, overwrite: false);
-            return data.Pairings.Count(pin => !existing.ContainsKey(pin.Host));
+            return data.Pairings.Count(pin => !existing.ContainsKey(pin.Host)) + Linux.Count(e => !linux.ContainsKey(e.Endpoint));
         }
         catch
         {

@@ -10,6 +10,48 @@ internal static class SshPrivateKey
 {
     internal const int MaxBytes = 2560;
 
+    internal static Renci.SshNet.PrivateKeyFile Open(byte[] data, string? passphrase)
+    {
+        // SSH.NET can read encrypted OpenSSH keys directly. Normalize .NET encrypted
+        // PKCS#8 keys in memory when their encryption format isn't supported.
+        using var stream = new MemoryStream(data, writable: false);
+        try { return new Renci.SshNet.PrivateKeyFile(stream, passphrase); }
+        catch when (passphrase != null && data.AsSpan().StartsWith("-----BEGIN ENCRYPTED PRIVATE KEY-----"u8))
+        {
+            Span<char> pem = GC.AllocateArray<char>(data.Length, pinned: true);
+            byte[]? der = null, bytes = null;
+            char[]? plain = null;
+            try
+            {
+                Encoding.ASCII.GetChars(data, pem);
+                try
+                {
+                    using var ec = ECDsa.Create();
+                    ec.ImportFromEncryptedPem(pem, passphrase);
+                    der = ec.ExportECPrivateKey();
+                    plain = PemEncoding.Write("EC PRIVATE KEY", der);
+                }
+                catch (CryptographicException)
+                {
+                    using var rsa = RSA.Create();
+                    rsa.ImportFromEncryptedPem(pem, passphrase);
+                    der = rsa.ExportRSAPrivateKey();
+                    plain = PemEncoding.Write("RSA PRIVATE KEY", der);
+                }
+                bytes = Encoding.ASCII.GetBytes(plain);
+                using var decoded = new MemoryStream(bytes, writable: false);
+                return new Renci.SshNet.PrivateKeyFile(decoded);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(pem));
+                if (der != null) CryptographicOperations.ZeroMemory(der);
+                if (bytes != null) CryptographicOperations.ZeroMemory(bytes);
+                if (plain != null) CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(plain.AsSpan()));
+            }
+        }
+    }
+
     internal static int Load(string input, Span<byte> buffer)
     {
         string path = input.Trim().Trim('"');

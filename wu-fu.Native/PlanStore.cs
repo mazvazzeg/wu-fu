@@ -6,7 +6,8 @@ internal enum PlanPhase { Ready, Installing, Queued, Restarting, Finished, Await
 internal sealed record SavedHost(string Name, string Address, bool Local, string? Pin, MachineRole? Role,
     UpdateRoute Route, Patch[] Patches, PlanPhase Phase, Guid? Operation = null, ScanResult? Pass = null,
     BootMarker? Before = null, UpdateCycle? Cycle = null, PatchId[]? Completed = null, bool RestoreHandled = false,
-    PatchId[]? Interactive = null, bool? Restart = null, DateTimeOffset? QueuedAt = null, bool AgentOnly = false)
+    PatchId[]? Interactive = null, bool? Restart = null, DateTimeOffset? QueuedAt = null, bool AgentOnly = false,
+    SshBinding? Ssh = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Removable => Phase is PlanPhase.Ready or PlanPhase.Queued or PlanPhase.AwaitScan;
@@ -27,13 +28,13 @@ internal sealed record SavedPlan(Guid Generation, DateTimeOffset Created, string
         var hosts = plan.Choices.Select(choice =>
         {
             var host = choice.Row.Host;
-            return new SavedHost(host.Name, host.Address, host.Local, host.Local ? null : Identity.Known(host.Name),
+            return new SavedHost(host.Name, host.Address, host.Local, host.Local || host.Ssh != null ? null : Identity.Known(host.Name),
                 host.ReportedRole ?? host.DirectoryRole, choice.Route, choice.Patches,
                 choice.NeedsScan ? PlanPhase.AwaitScan : PlanPhase.Ready, Cycle: choice.Cycle, Completed: choice.Completed,
-                Interactive: choice.Interactive, Restart: choice.Restart, AgentOnly: host.AgentOnly);
+                Interactive: choice.Interactive, Restart: choice.Restart, AgentOnly: host.AgentOnly, Ssh: SshBinding.Capture(host));
         }).ToArray();
         return new(Guid.NewGuid(), DateTimeOffset.UtcNow, Environment.MachineName, port,
-            hosts.Any(h => !h.Local) ? Identity.ControllerPin : null, plan.Restart, plan.PendingOnly, hosts, plan.Sequence,
+            hosts.Any(h => !h.Local && h.Ssh == null) ? Identity.ControllerPin : null, plan.Restart, plan.PendingOnly, hosts, plan.Sequence,
             plan.AlwaysRestart, plan.RunId, plan.Restore, plan.Binding, OrderedRestarts: plan.OrderedRestarts,
             AutoUninstallRda: plan.AutoUninstallRda);
     }
@@ -52,10 +53,18 @@ internal sealed record SavedPlan(Guid Generation, DateTimeOffset Created, string
             if (fresh && (PendingOnly || saved.Patches.Length != 0 || saved.Route != options.Route))
                 throw new InvalidDataException($"Restore the saved source and proxy before scanning {saved.Name}.");
             var target = options.Targets.FirstOrDefault(t => t.Name.Equals(saved.Name, StringComparison.OrdinalIgnoreCase));
-            if (target == null && Sequence == null && !options.RestrictedHosts && !options.Targets.Any(t =>
+            if (target == null && saved.Ssh == null && Sequence == null && !options.RestrictedHosts && !options.Targets.Any(t =>
                 t.Address.Equals(saved.Address, StringComparison.OrdinalIgnoreCase)))
                 target = new(saved.Name, saved.Address, saved.Local, ["Recovered plan"]) { AgentOnly = saved.AgentOnly };
-            if (target == null || target.SkipReason != null || target.Local != saved.Local ||
+            if (saved.Ssh != null)
+            {
+                if (target == null || target.Local || saved.Local || target.SkipReason != null ||
+                    !target.Address.Equals(saved.Address, StringComparison.OrdinalIgnoreCase) ||
+                    SshBinding.Capture(target) != saved.Ssh)
+                    throw new InvalidDataException($"SSH endpoint, login or trust changed for {saved.Name}.");
+                target = saved.Ssh.Bind(target);
+            }
+            else if (target == null || target.Ssh != null || target.SkipReason != null || target.Local != saved.Local ||
                 !target.Address.Equals(saved.Address, StringComparison.OrdinalIgnoreCase) ||
                 (saved.Local ? saved.Name != Environment.MachineName :
                     !AdModule.IsName(saved.Name) || !AdModule.IsName(saved.Address) ||

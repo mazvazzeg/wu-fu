@@ -24,6 +24,17 @@ try {
         }
         Write-Host 'PASS invalid signature rejected before inventory'
     } finally { [IO.File]::WriteAllBytes($proof[1], $signature) }
+    foreach ($agentName in 'wu-fu-rda.exe','wu-fu-rda-linux-x64') {
+        $agent = Join-Path $directory $agentName
+        try {
+            [IO.File]::WriteAllText($agent, 'wrong payload')
+            $message = (& $exe --verify-release 2>&1) -join ' '
+            if ($LASTEXITCODE -ne 2 -or $message -notlike '*checksum mismatch*') {
+                throw "Release check should reject a modified $agentName. $message"
+            }
+            Write-Host "PASS invalid $agentName rejected by signed manifest"
+        } finally { Remove-Item -LiteralPath $agent -ErrorAction SilentlyContinue }
+    }
     "[group:test]`nhosts=inventory.invalid" | Set-Content -LiteralPath $config -Encoding ascii
     "[group:test]`nhosts=alternate.invalid" | Set-Content -LiteralPath $alternate -Encoding ascii
     function Test-WuFuInventory([string]$Expected, [string[]]$Options) {
@@ -82,6 +93,18 @@ try {
         throw "Expected agent-only enrollment advice without WinRM - $output"
     }
     Write-Host 'PASS standalone IPv4 assessment uses the host token and requires manual enrollment'
+    "[host:linux-lab]`naddress=192.0.2.99`nmanagement=ssh`nport=2200`ncredential=test-ssh`nelevation=sudo" |
+        Set-Content -LiteralPath $config -Encoding ascii
+    $output = (& $exe --review) -join " "
+    if ($LASTEXITCODE -ne 0 -or $output -notmatch 'SSH port 2200' -or $output -notmatch 'No scan started') {
+        throw "Unexpected SSH inventory - $output"
+    }
+    Write-Host 'PASS SSH inventory opens idle'
+    $output = (& $exe --host linux-lab --deploy) -join " "
+    if ($LASTEXITCODE -eq 0 -or $output -notmatch 'Assess the SSH host before deploying') {
+        throw "Untrusted Linux deployment should stop before connecting - $output"
+    }
+    Write-Host 'PASS Linux deployment requires a previously verified SSH key'
     'invalid setting' | Set-Content -LiteralPath $config -Encoding ascii
     Test-WuFuInventory 'single.invalid' @('--no-config', '--host', 'single.invalid')
     # Finish with a successful process. The preceding negative test intentionally

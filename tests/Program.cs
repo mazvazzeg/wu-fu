@@ -20,6 +20,11 @@ if (args is ["--test-prompt"])
     await VaultTest.Prompt();
     return;
 }
+if (args is ["--test-ssh", var sshPort, var sshFingerprint])
+{
+    await SshTests.Loopback(int.Parse(sshPort), sshFingerprint);
+    return;
+}
 if (args is ["--test-credential"])
 {
     await VaultTest.Run();
@@ -73,7 +78,7 @@ static X509Certificate2 Create(string role)
     var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new(role) }, true));
     using var cert = request.CreateSelfSigned(DateTimeOffset.Now.AddMinutes(-2), DateTimeOffset.Now.AddHours(1));
-    return new X509Certificate2(cert.Export(X509ContentType.Pfx));
+    return X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null);
 }
 
 if (args is ["--test-upgrade-package"])
@@ -81,6 +86,7 @@ if (args is ["--test-upgrade-package"])
     using var testServer = Create(Protocol.Server);
     using var testOwner = Create(Protocol.Client);
     await SignedUpgradeTests.Package(testServer, testOwner, Check);
+    await LinuxRdaTests.UpgradePackage(testOwner, Check);
     return;
 }
 
@@ -261,6 +267,16 @@ try
     Check(config.DeployMissing && config.AssessFirst && config.Module is AdModule, "AD module and startup assessment");
     Check(!Parse(["--config", inventory, "--review"]).StartImmediately &&
           !Parse(["--config", inventory, "--scan"]).AssessFirst, "explicit startup overrides");
+    Check(config.Route.Linux == default, "APT removals and partial repositories default off");
+    File.WriteAllText(inventory, "[global]\napt_allow_removals=yes\nallow_partial_repositories=yes\n[host:test]\naddress=test.invalid\n");
+    var linuxSettings = Parse(["--config", inventory]);
+    Check(linuxSettings.Route.Linux == new LinuxPolicy(true, true) &&
+        linuxSettings.GlobalValues()["apt_allow_removals"] == "yes" &&
+        linuxSettings.GlobalValues()["allow_partial_repositories"] == "yes", "Linux repository and removal policies load and serialize");
+    linuxSettings.Edit("apt_allow_removals", "");
+    Check(linuxSettings.Route.Linux == new LinuxPolicy(false, true), "APT removal toggle is independent of repository fallback");
+    linuxSettings.Edit("allow_partial_repositories", "");
+    Check(linuxSettings.Route.Linux == default, "Linux settings toggles restore strict behavior");
     Check(Invalid("--hosts-apply") && Invalid("--hosts-remove") && Invalid("--host", "192.0.2.1"),
         "retired modes unavailable");
     foreach (string field in new[] { "module=not-a-module", "module=ad\nmodule=ad", "deployment=winrm",
@@ -271,7 +287,8 @@ try
     }
     File.WriteAllText(inventory, "[global]\nrestart_policy=sometimes");
     Check(Invalid("--config", inventory), "invalid restart policy rejected");
-    foreach (string value in new[] { "auto_uninstall_rda=maybe", "auto_rescan=maybe", "max_passes=0", "max_passes=21", "max_passes=lots",
+    foreach (string value in new[] { "apt_allow_removals=maybe", "allow_partial_repositories=maybe",
+        "auto_uninstall_rda=maybe", "auto_rescan=maybe", "max_passes=0", "max_passes=21", "max_passes=lots",
         "restart_failure_action=skip", "restart_failure_threshold=0", "restart_failure_threshold=two" })
     {
         File.WriteAllText(inventory, "[global]\n" + value);
@@ -497,6 +514,7 @@ using var server = Create(Protocol.Server);
 using var owner = Create(Protocol.Client);
 using var other = Create(Protocol.Client);
 await SignedUpgradeTests.Run(server, owner, Check);
+await LinuxRdaTests.Run(server, owner, Check);
 await DcAssessmentTests.Run(server, owner, Check);
 await PostBootSyncTests.Run(Check);
 await RestartFlowTests.Run(server, owner, Check);
@@ -514,17 +532,27 @@ var id = new PatchId(Guid.NewGuid(), 7);
 var route = new UpdateRoute(true, "test.invalid:3128");
 int scheduled = 0;
 await CustomHostTests.Run(Check);
+await SshTests.Run(Check);
 var manualPin = new string('a', 64);
 var manualArgs = new[] { "--install", "--controller-pin", manualPin, "--controller-ip", "192.0.2.10" };
 Check(LocalInstall.Parse([.. manualArgs, "--certificate-lifetime-months", "60"]).LifetimeMonths == 60 &&
     RejectInstall([.. manualArgs, "--certificate-lifetime-months", "121"]), "manual RDA install validates certificate lifetime");
 Check(LocalInstall.Parse(manualArgs) == new LocalInstall(manualPin.ToUpperInvariant(), "192.0.2.10", 54322)
     && LocalInstall.Parse([.. manualArgs, "--port", "4545"]).Port == 4545, "manual RDA install requires a pin and controller address");
-Check(LocalInstall.Parse([.. manualArgs, "--firewall-profile", "private"]).PrivateFirewall &&
-    !LocalInstall.Parse([.. manualArgs, "--firewall-profile", "domain"]).PrivateFirewall &&
-    RejectInstall([.. manualArgs, "--firewall-profile", "public"]) &&
+Check(LocalInstall.Parse(manualArgs).FirewallProfile == null, "manual firewall profile defaults to route detection");
+foreach (var (value, expectedProfile) in new[] { ("domain", "Domain"), ("Private", "Private"), ("PUBLIC", "Public"),
+    ("private,domain", "Domain,Private"), ("domain,private,public", "Domain,Private,Public"), ("all", "Any") })
+{
+    var install = LocalInstall.Parse([.. manualArgs, "--firewall-profile", value]);
+    var config = new Settings(install.Owner, "", install.Port, install.Address, FirewallProfile: install.FirewallProfile);
+    Check(install.FirewallProfile == expectedProfile &&
+        LocalInstall.SetupProcess("Deploy", config, "", "").Environment["WF_FIREWALL_PROFILE"] == expectedProfile,
+        $"manual firewall profile {value} reaches the local installer");
+}
+Check(new[] { "", "any", "all,private", "private,", "private,PRIVATE", "work", "0", "*" }
+    .All(p => RejectInstall([.. manualArgs, "--firewall-profile", p])) &&
     RejectInstall([.. manualArgs, "--firewall-profile", "private", "--firewall-profile", "domain"]),
-    "manual firewall scope is Domain by default or explicitly Private only");
+    "manual firewall profile rejects unknown, ambiguous and duplicate settings");
 bool RejectInstall(params string[] input)
 {
     try { LocalInstall.Parse(input); return false; }
@@ -602,7 +630,9 @@ Check(localScript.Contains("$enrollment = {") && localScript.Contains("Action = 
 var removalScript = Encoding.Unicode.GetString(Convert.FromBase64String(AgentSetup.Encode(LocalInstall.Wrapper, "INSTALL")));
 Check(removalScript.Contains("Invoke-CimMethod") && !removalScript.Contains("New-Service")
     && !removalScript.Contains("New-PSSession"), "local uninstall embeds removal without remoting or installation");
-var activityPath = Path.GetTempFileName();
+var activityFolder = Directory.CreateTempSubdirectory("wu-fu-windows-rda-log-");
+var activityPath = Path.Combine(activityFolder.FullName, "activity");
+File.WriteAllText(activityPath, "");
 var agent = new AgentServer(server, Protocol.Pin(owner), (request, progress) =>
 {
     try
@@ -627,7 +657,7 @@ var agent = new AgentServer(server, Protocol.Pin(owner), (request, progress) =>
     return new([new("Test update", "KB456", "Critical", false, id)], false,
         Info: new(route, "Managed (WSUS)", "wsus.invalid", "no static proxy", "test.invalid:3128", false),
         Installed: request.Action == "install");
-}, () => Interlocked.Increment(ref scheduled), settingsPath: activityPath);
+}, () => Interlocked.Increment(ref scheduled), settingsPath: activityPath, log: new AgentLog(activityFolder.FullName));
 var listening = agent.Start(IPAddress.Loopback, 0, stop.Token);
 Task<Reply> Send(X509Certificate2 client, string pin, string action) =>
     Remote.Request("127.0.0.1", agent.Port, client, pin, action, stop.Token);
@@ -691,6 +721,13 @@ try
     {
         Check(UpdateLog.Append(directory.FullName, row, null) &&
             File.ReadAllText(directory.GetFiles().Single().FullName).Contains("test.invalid:3128"), "daily log persisted");
+        var hostLogs = new DirectoryInfo(Path.Combine(directory.FullName, "hosts"));
+        var copy = hostLogs.GetFiles("updates-pc.invalid-*.log").Single();
+        Check(File.ReadAllText(copy.FullName) == File.ReadAllText(directory.GetFiles().Single().FullName),
+            "controller writes identical aggregate and per-host entries");
+        Check(UpdateLog.Append(directory.FullName, row with { Host = target with { Name = "../other" }, State = "other event" }, null) &&
+            hostLogs.GetFiles().Length == 2 && !File.ReadAllText(copy.FullName).Contains("other event"),
+            "controller isolates host logs and keeps unsafe names inside the log directory");
     }
     finally { directory.Delete(true); }
     var view = new UpdateReview(row);
@@ -723,6 +760,15 @@ try
         staged.Result is { Installed: true, RestartScheduled: false, RestartTicket: not null } && scheduled == 0,
         "per-package live TLS progress before final response without scheduling restart");
     var ticket = staged.Result!.RestartTicket!.Value;
+    var windowsLog = File.ReadAllText(Path.Combine(activityFolder.FullName, "rda.log"));
+    Check(windowsLog.Contains("Starting install-stream") && windowsLog.Contains("40% KB123 Test") &&
+        windowsLog.Contains("installed=True") && !windowsLog.Contains(ticket.ToString()), "Windows RDA logs progress without restart tickets");
+    int callsBeforeLog = calls;
+    Check(AgentLogView.Decode((await Send(owner, expected, AgentLog.Current)).Log!) == windowsLog.Replace("\r\n", "\n") &&
+        (await Send(owner, expected, AgentLog.Previous)).Log is { Length: 0 } &&
+        (await Operation(AgentLog.Current, route)).Error != null &&
+        (await Send(owner, expected, "read-log/agent.json")).Error != null && calls == callsBeforeLog,
+        "Windows RDA reads only its logs over pinned TLS without executing updates or consuming a restart ticket");
     Check(!(await Finish(Guid.NewGuid())).Scheduled && (await Finish(ticket)).Scheduled &&
         !(await Finish(ticket)).Scheduled && scheduled == 1, "only matching successful install can release one simulated restart");
     var next = await StreamBatch(2, true);
@@ -864,4 +910,4 @@ try
     Check(all.Excluded == 2 && all.Choices.Count == 2 && all.Choices.All(c => c.Ids.Length == 3 && c.Restart)
         && all.Choices.Last().Row.Host.Local, "marked hosts only, all updates, skip unsafe hosts, controller last");
 }
-finally { stop.Cancel(); await listening; File.Delete(activityPath); }
+finally { stop.Cancel(); await listening; activityFolder.Delete(true); }

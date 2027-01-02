@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <AssemblyName>wu-fu-rda-linux-x64</AssemblyName>
+    <RootNamespace>WuFu.Linux</RootNamespace>
+    <InformationalVersion>$(Version)-linux-rda+$(BuildStamp)</InformationalVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/Transport.cs" />
+    <Compile Include="../Shared/AgentLog.cs" />
+    <Compile Include="../Shared/ReleaseManifest.cs" />
+    <Compile Include="../wu-fu.Native/Modules/Linux/*.cs" />
+  </ItemGroup>
+</Project>

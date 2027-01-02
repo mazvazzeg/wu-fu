@@ -12,7 +12,7 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
     private Target[] staticTargets = [];
     private string[] requestedNames = [];
     private string? directoryCredential;
-    public string? DiscoveryLabel => requestedNames.Length > 0 && staticTargets.Any(t => t.AgentOnly) ? null :
+    public string? DiscoveryLabel => requestedNames.Length > 0 && staticTargets.Any(t => !t.Local && !t.UsesKerberos) ? null :
         domains.Count > 0 ? "Refresh AD" : requestedNames.Length == 0 ? "Discover AD" : null;
 
     public AdModule() : this(ActiveDirectory.Read, CredentialPrompt.EnsureAsync) { }
@@ -26,26 +26,39 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
     }
 
     public string DisplayName => "Active Directory";
-    public string Settings(Options o) => o.Targets.Any(t => t.AgentOnly) && o.Targets.All(t => t.Local || t.AgentOnly)
+    public string Settings(Options o) => o.Targets.All(t => t.Ssh != null) ? $"APT / DNF   RDA {o.Port}   F4 Host keys" :
+        o.Targets.Any(t => t.AgentOnly) && o.Targets.All(t => t.Local || t.AgentOnly)
         ? $"RDA {o.Port} Agent only  Upgrade {(o.NoUpgrade ? "off" : "auto")}" :
         $"RDA {o.Port} Upgrade {(o.NoUpgrade ? "off" : "auto")} Deploy {(o.DeployMissing ? "auto" : "manual")}";
-    public string Describe(Target host) => host.Local ? "Local" : host.AgentOnly ? "Agent only" : "Kerberos";
+    public string Describe(Target host) => host.Ssh is { } ssh ? $"SSH port {ssh.Port} ({ssh.Elevation})" :
+        host.Local ? "Local" : host.AgentOnly ? "Agent only" : "Kerberos";
     public Task<Assessment?> ShowHostAsync(Target host, Options options, CancellationToken ct, bool remove = false,
         Action<Target, Assessment>? pairingChanged = null)
-        => HostMenu.Run(host, options, ct, remove, pairingChanged);
-    public Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct)
-        => Remote.Assess(host, options, report, ct);
+        => host.Ssh != null ? throw new InvalidOperationException(SshProvider.NoAgent) :
+            HostMenu.Run(host, options, ct, remove, pairingChanged);
+    public Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+        ConfirmHostKey? confirmKey = null)
+        => host.Ssh == null ? Remote.Assess(host, options, report, ct) :
+            LinuxPairing.Find(host) is { } pair ? LinuxClient.Assess(host, options, pair, report, ct) :
+            SshProvider.Assess(host, report, ct, confirmKey: confirmKey);
 
     public async Task<Assessment> DeployAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct)
-        => await Remote.Manage(host, options, Mode.Deploy, report, ct)
+        => host.Ssh != null ? await SshProvider.Deploy(host, options, report, ct) :
+            await Remote.Manage(host, options, Mode.Deploy, report, ct)
             ?? throw new InvalidDataException("Deployment did not verify the RDA.");
 
     public Task<Assessment> UninstallAsync(Target host, Options options, Action<string, string?> report,
         Guid? unusedTicket, CancellationToken ct)
-        => Remote.Uninstall(host, options, report, ct, afterJob: true, unusedTicket: unusedTicket);
+        => host.Ssh != null ? throw new InvalidOperationException(SshProvider.NoAgent) :
+            Remote.Uninstall(host, options, report, ct, afterJob: true, unusedTicket: unusedTicket);
 
-    public async Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct)
+    public async Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+        ConfirmHostKey? confirmKey = null)
     {
+        if (host.Ssh != null && LinuxPairing.Find(host) is { } pair)
+            return await LinuxClient.Scan(host, options, pair, report, ct);
+        if (host.Ssh != null)
+            return (await SshProvider.Scan(host, report, ct, confirmKey: confirmKey, policy: options.Route.Linux) as PackageScan)?.WithRoute(options.Route);
         if (!host.Local) return await Remote.Scan(host, options, report, ct);
         host.ReportedWindows = WindowsBuild.Local();
         report("Scanning Windows Update", "local");
@@ -56,6 +69,14 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
         bool restart, Action<string> progress, CancellationToken ct, Guid? operation = null, bool reconnect = false,
         RestorePolicy restore = RestorePolicy.Off)
     {
+        if (host.Ssh != null && LinuxPairing.Find(host) is { } pair)
+        {
+            pair = await LinuxCertificates.BeforeWork(host, options.Port, pair, ct);
+            using var cert = Identity.Controller(false);
+            return await new LinuxClient(host, options.Port, pair.Agent, cert, options.Renewals).Install(route, updates,
+                operation ?? throw new InvalidOperationException("Missing Linux installation ID."), reconnect, options.Retry, progress, ct);
+        }
+        if (host.Ssh != null) return await SshProvider.Install(host, route, updates, progress, ct, reconnect);
         if (!host.Local) return await Remote.Install(host, options, route, updates, restart, progress, ct, operation, reconnect, restore);
         var request = new Request("install-stream", route, Updates: updates, Restart: restart, Restore: restore);
         var result = await Task.Run(() => reconnect ? WindowsUpdate.RecoverLocal(request, progress) :
@@ -71,6 +92,21 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
         if (installed.RestartScheduled || (pendingOnly ? !installed.RebootRequired :
             installed.Error != null || installed.Warning != null || !(installed.Installed || installed.Remaining != null)))
             throw new InvalidOperationException("Missing completed pass or pending restart.");
+        if (host.Ssh != null && LinuxPairing.Find(host) is { } pair)
+        {
+            async Task<ScanResult> RestartLinux()
+            {
+                pair = await LinuxCertificates.BeforeWork(host, options.Port, pair, ct);
+                using var cert = Identity.Controller(false);
+                return await new LinuxClient(host, options.Port, pair.Agent, cert, options.Renewals).Restart(options.Retry, installed,
+                    pendingOnly, alwaysRestart, progress, ct, previous, record, reachable =>
+                        history.Recorder?.Change(host, h => h.Probe(reachable, DateTimeOffset.UtcNow), save: false));
+            }
+            return RestartLinux();
+        }
+        if (host.Ssh != null) return SshProvider.Restart(host, options.Retry, installed, pendingOnly,
+            alwaysRestart, progress, ct, previous, record, reachable =>
+                history.Recorder?.Change(host, h => h.Probe(reachable, DateTimeOffset.UtcNow), save: false));
         if (!host.Local) return Remote.Restart(host, options, installed, pendingOnly, progress, ct, previous, record,
             reachable => history.Recorder?.Change(host, h => h.Probe(reachable, DateTimeOffset.UtcNow), save: false));
         if (previous != null) throw new InvalidOperationException("Verify local restart and sign-in continuation manually.");
@@ -147,7 +183,7 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
             if (aliases[n].Count() > 1) throw new ArgumentException($"Ambiguous host address '{n}'.");
             return aliases[n].Single().Name;
         }).ToArray();
-        bool agentScope = requested.Length > 0 && requested.All(n => custom.GetValueOrDefault(n)?.AgentOnly == true);
+        bool agentScope = requested.Length > 0 && requested.All(n => custom.GetValueOrDefault(n) is { UsesKerberos: false });
         if ((domains.Count == 0 || agentScope) && requested.Length > 0) names = requested;
         var targets = options.Targets;
         if (!names.Any() && domains.Count == 0 && options.Mode is not (Mode.Scan or Mode.Assess))
@@ -175,10 +211,10 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
                 await ensure(reference, ct);
         }
         foreach (var domain in domains) await Ensure(domain.Credential);
-        if (domains.Count == 0 && requested.Length == 0 && options.Mode == Mode.Scan && targets.Any(t => !t.AgentOnly))
+        if (domains.Count == 0 && requested.Length == 0 && options.Mode == Mode.Scan && targets.Any(t => t.Ssh == null && !t.AgentOnly))
             await Ensure(directoryCredential);
         if (domains.Count > 0) await ExpandDomains(targets, domains, requested, ct, startup: true);
-        foreach (var host in targets.Where(h => h.SkipReason == null && !h.AgentOnly)) await Ensure(host.Credential);
+        foreach (var host in targets.Where(h => h.SkipReason == null && h.UsesKerberos)) await Ensure(host.Credential);
     }
 
     public async Task<Target[]> DiscoverAsync(CancellationToken ct)
@@ -234,6 +270,11 @@ internal sealed partial class AdModule : IUpdateModule, IInventoryDiscovery, IAg
                 if (dns != null && byDns.TryGetValue(dns, out int index))
                 {
                     var existing = targets[index];
+                    if (existing.Ssh != null)
+                    {
+                        targets[index] = existing with { DirectorySource = discovered, GroupPath = path };
+                        continue;
+                    }
                     targets[index] = existing with
                     {
                         DirectorySource = discovered, GroupPath = path, DirectoryRole = role, DirectoryWindows = computer.WindowsVersion,

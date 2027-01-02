@@ -171,7 +171,7 @@ internal static class TreeTests
         check(assessment.MarkReady(Readiness.Scan) == 1 && assessment.Summary() == (4, 0, 1, 1, 1, 1),
             "upgrade and pairing are distinct from scan readiness");
         check(Dashboard.HostStatus(app, assessment.Status(app)).Text.Contains("Ready to scan") &&
-            Dashboard.HostStatus(host1, assessment.Status(host1)).Text.Contains("Upgrade") &&
+            Dashboard.HostStatus(host1, assessment.Status(host1)).Text == "RDA upgrade required" &&
             Dashboard.HostStatus(host2, assessment.Status(host2)).Text.Contains("Pair"), "typed status labels");
         var refreshedHosts = first.Select(t => t == app ? t with { Credential = "changed" } : t).ToArray();
         var updated = new ReviewSelection(refreshedHosts, assessment);
@@ -237,7 +237,8 @@ internal static class TreeTests
         public Task LoadInventoryAsync(Options options, IReadOnlyList<InventorySection> sections,
             string[] requested, bool local, CancellationToken ct) =>
             directory.LoadInventoryAsync(options, sections, requested, local, ct);
-        public async Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct)
+        public async Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+            ConfirmHostKey? confirmKey = null)
         {
             report("Checking Kerberos", null);
             await Task.Delay(1300, ct);
@@ -305,7 +306,8 @@ internal static class TreeTests
             return new(pending, false, Info: installed.Info, Installed: installed.Installed,
                 RestartScheduled: host.Local, RestartVerified: !host.Local);
         }
-        public async Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct)
+        public async Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+            ConfirmHostKey? confirmKey = null)
         {
             Interlocked.Increment(ref scans);
             host.RecordVersions(host.IsDc

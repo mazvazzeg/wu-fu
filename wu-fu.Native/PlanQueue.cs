@@ -59,7 +59,10 @@ internal sealed partial class PlanQueue
     // Keep saved identities visible for editing even after a machine leaves
     // inventory. Resolve every retained identity again before save or execution.
     internal PlanQueue(NamedPlan named, UpdateRoute route, IEnumerable<Target> inventory)
-        : this(InstallPlan.Ordered(named, named.Hosts.Select(h => new Target(h.Name, h.Address, h.Local, [])).ToArray(),
+        : this(InstallPlan.Ordered(named, named.Hosts.Select(h => {
+            var target = new Target(h.Name, h.Address, h.Local, []);
+            return h.Ssh?.Bind(target) ?? target;
+        }).ToArray(),
             route, false, editing: true), null)
     {
         original = named.Name;
@@ -143,6 +146,7 @@ internal sealed partial class PlanQueue
             if (old.NeedsScan != choice.NeedsScan)
                 throw new InvalidDataException($"{choice.Row.Host.Label} already queued. Remove it first to change mode.");
             if (old.Row.Host.Local != choice.Row.Host.Local ||
+                SshBinding.Capture(old.Row.Host) != SshBinding.Capture(choice.Row.Host) ||
                 !old.Row.Host.Address.Equals(choice.Row.Host.Address, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Address changed for {choice.Row.Host.Label}. Remove it first.");
             if (old.NeedsScan)
@@ -152,7 +156,7 @@ internal sealed partial class PlanQueue
             }
             if (!ReferenceEquals(old.Row.Result, choice.Row.Result))
             {
-                var offers = choice.Row.Result!.Updates.Where(p => !p.Reoffered).Select(p => p.Identity).ToHashSet();
+                var offers = choice.Row.Result!.Updates.Where(p => !p.Reoffered && !p.PackageHeld).Select(p => p.Identity).ToHashSet();
                 if (!loaded.Contains(i) || old.Route.Online != choice.Route.Online ||
                     old.Route.Proxy != choice.Route.Proxy || !old.Ids.All(offers.Contains))
                     throw new InvalidDataException($"Scan changed for {choice.Row.Host.Label}. Remove it from the queue first.");
@@ -197,7 +201,9 @@ internal sealed partial class PlanQueue
             if (loaded.Contains(i) || plan!.Choices[i].NeedsScan) continue;
             var row = plan!.Choices[i].Row;
             var current = review.Status(row.Host);
-            if (current?.Host != row.Host || !ReferenceEquals(current.Result, row.Result))
+            if (current == null || !ReferenceEquals(current.Result, row.Result) ||
+                current.Host != row.Host && (row.Host.Ssh == null ||
+                    current.Host.Address != row.Host.Address || SshBinding.Capture(current.Host) != SshBinding.Capture(row.Host)))
                 throw new InvalidDataException($"Stale scan for {row.Host.Label}. Remove this host and add it again.");
         }
     }

@@ -14,8 +14,8 @@ internal sealed class UpdateReview(Row initial)
     internal Target Host => row.Host;
     internal bool ShowingInfo { get; private set; }
     internal bool HasUpdates => result.Updates.Length != 0;
-    internal bool CanQueue => HasUpdates && !result.RebootRequired && (!row.Failed || row.OnlyReoffers) &&
-        (marked.Count > 0 || !HighlightHeld);
+    internal bool CanQueue => HasUpdates && (!result.RebootRequired || Host.Ssh != null) && (!row.Failed || row.OnlyReoffers) &&
+        (marked.Count > 0 || !HighlightHeld && !result.Updates[index].PackageHeld);
     internal bool HasMarks => marked.Count != 0;
     internal bool HighlightHeld => result.Updates.Length > 0 && result.Updates[index].Reoffered;
     internal bool CanForce => result.Updates.Length > 0 && Selection().Any(ForceCandidate) && !Selection().Any(p => p.Interactive);
@@ -67,6 +67,11 @@ internal sealed class UpdateReview(Row initial)
         }
         if (key == ConsoleKey.Escape && ShowingInfo) { ShowingInfo = false; return null; }
         if (key == ConsoleKey.Escape) { Closed = true; return null; }
+        if (Host.Ssh != null && key == ConsoleKey.F)
+        {
+            notice = "Linux packages cannot be forced. Use F5 to queue selected versions.";
+            return null;
+        }
         if (key == ConsoleKey.B && canInstall) return InstallPlan.Reboot(row);
         if (result.Updates.Length == 0) return null;
         if (key == ConsoleKey.R)
@@ -78,13 +83,18 @@ internal sealed class UpdateReview(Row initial)
         }
         index = viewport.Move(key, index, result.Updates.Length);
         if (SelectionKeys.Apply(key, marked, Enumerable.Range(0, result.Updates.Length)
-            .Where(i => !result.Updates[i].Reoffered)))
+            .Where(i => !result.Updates[i].Reoffered && !result.Updates[i].PackageHeld)))
         {
             if (marked.Count == 0) notice = " No marks. Queue commands use the highlighted update unless held.";
             return null;
         }
         if (key is ConsoleKey.Spacebar or ConsoleKey.Enter)
         {
+            if (result.Updates[index].PackageHeld)
+            {
+                notice = "Held by APT on this host. WU-FU will not override the hold.";
+                return null;
+            }
             if (result.Updates[index].Reoffered)
             {
                 notice = "Held after successful installation. Press R to release this revision.";
@@ -132,6 +142,51 @@ internal sealed class UpdateReview(Row initial)
                 Line(message[..width], color);
                 message = message[width..].TrimStart();
             }
+        }
+
+        if (result is PackageScan linux)
+        {
+            Line($" {Build.Banner}   {linux.Provider} UPDATES   {marked.Count}/{linux.Offers.Length} marked" +
+                (!HasMarks && CanQueue ? "   Using highlight" : ""), ConsoleColor.Cyan, true);
+            Line(queue.Summary(w), queue.Color);
+            Wrap($" {Host.Label}   {Host.Linux?.ShortName}   {linux.Summary}", ConsoleColor.White);
+            if (linux.PartialRepositories) Wrap(" " + PackageScan.RepositoryWarning, ConsoleColor.Yellow);
+            if (linux.KeptUnknown) Wrap(" " + PackageScan.KeptWarning, ConsoleColor.Yellow);
+            if (Host.RepositoryIssues.Length > 0) Wrap(" " + Host.RepositoryIssues[0] +
+                (Host.RepositoryIssues.Length > 1 ? " (more in host details)" : ""), ConsoleColor.Yellow);
+            if (linux.CachedIndex) Wrap(" Cached indexes may be stale. Use sudo, su or root to refresh.", ConsoleColor.Yellow);
+            Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
+            if (HasUpdates)
+            {
+                var selected = linux.Offers[index];
+                string text = $" {index + 1}/{linux.Offers.Length}  " +
+                    (selected.KeptReason == null && linux.KeptBack.Contains(result.Updates[index].Identity!) ?
+                        "KEPT BACK (APT dependency conflict)  " : "") +
+                    (ShowingInfo ? selected.Details : selected.Summary);
+                int detailRows = Math.Min(ShowingInfo ? 5 : 2, (text.Length + w - 1) / w + 1);
+                int slots = Math.Max(1, h - y - 5 - detailRows);
+                int first = viewport.Show(index, linux.Offers.Length, slots);
+                Line(PackageLine(w, null), ConsoleColor.Cyan);
+                for (int i = first; i < Math.Min(linux.Offers.Length, first + slots); i++)
+                {
+                    var item = linux.Offers[i];
+                    bool kept = linux.KeptBack.Contains(result.Updates[i].Identity!);
+                    Line(PackageLine(w, item, marked.Contains(i), result.Updates[i].Reoffered, kept), kept || item.Held == true || result.Updates[i].Reoffered ? ConsoleColor.Yellow :
+                        i == index ? ConsoleColor.White : ConsoleColor.Gray, i == index);
+                }
+                while (y < h - 4 - detailRows) Line("");
+                Wrap(text, ConsoleColor.White);
+            }
+            else Line(linux.CachedIndex ? " No upgrades in cached indexes." : " No pending upgrades.", ConsoleColor.Green);
+            while (y < h - 4) Line("");
+            Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
+            Line(" " + (notice ?? (ShowingInfo ? "Package information   Esc closes details." :
+                HighlightHeld ? "Reoffered after installation. R releases this revision." :
+                HasUpdates ? "F5 Queue selection   F6 Hold   Shift allows restart   S Rescan" :
+                linux.RebootRequired ? "B Restart pending   S Rescan" : "S Rescan   Esc Return to tree")), notice == null ? ConsoleColor.Cyan : ConsoleColor.Yellow);
+            Line(HasUpdates ? SelectionKeys.Hint(w, "Toggle") : " Esc Return to tree", ConsoleColor.White);
+            Line("");
+            return;
         }
 
         string target = !HasMarks && result.Updates.Length > 0 && !result.Updates[index].Reoffered ? "   Using highlight" : "";
@@ -197,12 +252,37 @@ internal sealed class UpdateReview(Row initial)
         Line(HasUpdates ? SelectionKeys.Hint(w, "Toggle") : " Esc Return to tree", ConsoleColor.White);
         Line("");
     }
+
+    internal static string PackageLine(int width, LinuxPackage? item, bool marked = false, bool reoffered = false, bool kept = false)
+    {
+        static string Fit(string field, int n) => field.Length < n ? field.PadRight(n) : field[..(n - 2)] + "~ ";
+        int name = Math.Clamp(width / 4, 14, 38);
+        int version = Math.Clamp((width - name - 25) / 2, 10, 36);
+        string prefix = item == null ? "     " : marked ? " [x] " : " [ ] ";
+        return prefix + Fit((reoffered ? "HOLD " : item?.Held == true ? "HELD " : kept ? "KEPT " : "") + (item?.Name ?? "PACKAGE"), name) +
+            Fit(item?.Architecture ?? "ARCH", 9) + Fit(item?.Installed ?? "INSTALLED", version) +
+            Fit(item?.Candidate ?? "CANDIDATE", version) + (item?.Repository ?? "REPOSITORY");
+    }
 }
 
 internal static class UpdateLog
 {
     internal static string Entry(Row row, InstallChoice? requested)
     {
+        string operation = row.InstallOperation is Guid id ? $" | op={id:D}" : "";
+        if (row.Host.Ssh != null)
+        {
+            int port = row.Host.LinuxRdaPort;
+            bool paired = port != 0 || row.Host.LinuxEnrolled || row.Host.RequiredLinuxAgent != null;
+            string transport = paired ? "Linux RDA (mTLS)" : "SSH";
+            string endpoint = paired
+                ? row.Host.Address + (port == 0 ? "" : $":{port}") +
+                    (row.Host.ReportedAgent is { } version ? $" | RDA {version}" : "")
+                : row.Host.Ssh.Endpoint(row.Host);
+            if (row.Done && row.Host.Linux is { } linux) endpoint += $" | {linux.Details}";
+            string partial = row.Result is PackageScan { PartialRepositories: true } ? " | " + PackageScan.RepositoryWarning : "";
+            return Dashboard.Clean($"{DateTimeOffset.Now:O} | {row.Host.Name} | {transport} | {row.State} | {endpoint}{operation}{partial}");
+        }
         string action = row.Check != null ? "assessment" : requested == null ? (row.Result == null ? "inventory" : "scan") :
             requested.NeedsScan ? "plan-scan" : requested.PendingOnly ? "reboot-only" : (requested.Restart ? "install+restart" : "install") +
             (row.Done || row.Result != null ? " " + string.Join(",", requested.Ids.Select(id => $"{id.Id:D}/{id.Revision}")) : "");
@@ -222,7 +302,7 @@ internal static class UpdateLog
                 details += $" | Skipped {(p.Interactive ? "(INTERACTIVE) " : "")}{p.Identity.Id:D}/{p.Identity.Revision} | {p.Error}";
         if (row.Check is { } check) details += $" | {check.Summary} | {check.Details}";
         string role = row.Host.IsDc ? $" | AD DC | {row.Host.RoleName}" : "";
-        return Dashboard.Clean($"{DateTimeOffset.Now:O} | {row.Host.Label} | {row.Version} | {action} | {row.State}{role}{details}");
+        return Dashboard.Clean($"{DateTimeOffset.Now:O} | {row.Host.Label} | {row.Version} | {action} | {row.State}{role}{details}{operation}");
     }
 
     private static readonly string LogDirectory =
@@ -246,18 +326,38 @@ internal static class UpdateLog
         }
         Lines("stdout", output.Stdout);
         Lines("stderr", output.Stderr);
-        return AppendText(directory ?? LogDirectory, text.ToString());
+        return AppendText(directory ?? LogDirectory, text.ToString(), host.Name);
     }
 
     internal static bool Append(string directory, Row row, InstallChoice? requested) =>
-        AppendText(directory, Entry(row, requested) + Environment.NewLine);
+        AppendText(directory, Entry(row, requested) + Environment.NewLine, row.Host.Name);
 
-    private static bool AppendText(string directory, string text)
+    private static string HostFile(string name)
+    {
+        string key = name.ToLowerInvariant();
+        if (key.Length is > 0 and <= 100 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
+            return key;
+        return "~" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
+    }
+
+    private static bool AppendText(string directory, string text, string? host = null)
+    {
+        string day = DateTime.Now.ToString("yyyyMMdd");
+        lock (LogLock)
+        {
+            bool written = AppendFile(directory, $"updates-{day}.log", text);
+            if (host != null)
+                written &= AppendFile(Path.Combine(directory, "hosts"), $"updates-{HostFile(host)}-{day}.log", text);
+            return written;
+        }
+    }
+
+    private static bool AppendFile(string directory, string file, string text)
     {
         try
         {
             Directory.CreateDirectory(directory);
-            lock (LogLock) File.AppendAllText(Path.Combine(directory, $"updates-{DateTime.Now:yyyyMMdd}.log"), text);
+            File.AppendAllText(Path.Combine(directory, file), text);
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }

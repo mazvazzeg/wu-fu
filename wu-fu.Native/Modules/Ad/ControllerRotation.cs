@@ -8,7 +8,7 @@ internal static class ControllerRotation
 {
     internal const string BackupWarning = "Older backups cannot authenticate to rotated agents.";
     internal const string BackupReminder = "Create and verify a new backup after rotation.";
-    internal sealed record Endpoint(string Host, string Address, string Agent);
+    internal sealed record Endpoint(string Host, string Address, string Agent, bool Linux = false);
     internal delegate Task<Reply> Upgrade(Reply status, X509Certificate2 owner, string agent);
     internal sealed class UpgradeRequired(Reply status) : InvalidOperationException(
         $"RDA {status.Version} needs an upgrade for rotation. Use P with auto-upgrade enabled.")
@@ -52,7 +52,9 @@ internal static class ControllerRotation
         if (state == null || !Protocol.IsPin(state.Previous) || !Protocol.IsPin(state.Next) ||
             state.Previous == state.Next || state.Port is < 1 or > 65535 || state.Targets == null ||
             state.Verified < 0 || state.Verified > int.MaxValue - state.Targets.Length ||
-            state.Targets.Any(t => t?.Host == null || !AdModule.IsName(t.Host) || t.Address == null ||
+            state.Targets.Any(t => t?.Host == null || (t.Linux
+                ? !LinuxPairing.ValidEndpoint(t.Host) || t.Address != LinuxPairing.Address(t.Host)
+                : !AdModule.IsName(t.Host)) || t.Address == null ||
                 !AdModule.IsName(t.Address) || !Protocol.IsPin(t.Agent)) ||
             state.Targets.DistinctBy(t => t.Host, StringComparer.OrdinalIgnoreCase).Count() != state.Targets.Length)
             throw new InvalidDataException("Invalid controller rotation journal.");
@@ -120,8 +122,10 @@ internal static class ControllerRotation
         }
         var pins = new AgentPinStore(root).List();
         var pending = Pending(root);
-        var targets = pending?.Targets ?? Resolve(pins, options);
-        if (pending == null && pins.Any(p => p.Pending != null))
+        var linux = LinuxPairing.List(root);
+        var targets = pending?.Targets ?? Resolve(pins, options).Concat(linux.Select(p =>
+            new Endpoint(p.Endpoint, LinuxPairing.Address(p.Endpoint), p.Pair.Agent, Linux: true))).ToArray();
+        if (pending == null && (pins.Any(p => p.Pending != null) || linux.Any(p => p.Pair.Pending != null)))
             throw new InvalidOperationException("Finish pending RDA certificate renewals first.");
         if (pending != null && pending.Previous != current && pending.Next != current)
             throw new InvalidDataException("Controller changed during rotation. Inspect the profile.");
@@ -164,7 +168,8 @@ internal static class ControllerRotation
             report($"Rotating {target.Host}  {pending.Progress}");
             try
             {
-                if (!pins.Any(p => p.Host.Equals(target.Host, StringComparison.OrdinalIgnoreCase) && p.Fingerprint == target.Agent))
+                if (target.Linux ? !linux.Any(p => p.Endpoint == target.Host && p.Pair.Agent == target.Agent) :
+                    !pins.Any(p => p.Host.Equals(target.Host, StringComparison.OrdinalIgnoreCase) && p.Fingerprint == target.Agent))
                     throw new InvalidDataException("Pairing changed during rotation.");
                 await Handoff(target, pending, next, resuming || !seen.Add(target.Agent), ct);
             }
@@ -187,6 +192,11 @@ internal static class ControllerRotation
     {
         if (uncertain && await AlreadyRotated(target, journal.Port, next, ct)) return;
         using var previous = Identity.Open(journal.Previous);
+        if (target.Linux)
+        {
+            await Switch(target, journal.Port, previous, next, ct);
+            return;
+        }
         // Only a pinned, idle RDA that authenticates the previous controller may
         // request an in-place upgrade. A failed handshake is never authorization.
         var status = await Remote.Request(target.Address, journal.Port, previous, target.Agent, "status", ct);
@@ -223,11 +233,11 @@ internal static class ControllerRotation
         var journal = Pending(root);
         if (journal == null) return;
         if (journal.Strict) throw new InvalidOperationException("Resume strict rotation with C in Controller options.");
-        var target = journal.Targets.FirstOrDefault(t => t.Host.Equals(host.Name, StringComparison.OrdinalIgnoreCase));
+        var target = journal.Targets.FirstOrDefault(t => t.Host.Equals(LinuxPairing.Key(host), StringComparison.OrdinalIgnoreCase));
         if (target == null) return;
         if (host.Local || host.SkipReason != null || journal.Port != port ||
             File.ReadAllText(Path.Combine(root, "controller.sha256")).Trim() != journal.Next ||
-            new AgentPinStore(root).Known(host.Name) != target.Agent)
+            (target.Linux ? LinuxPairing.Read(root, target.Host)?.Agent : new AgentPinStore(root).Known(host.Name)) != target.Agent)
             throw new InvalidOperationException("Controller, RDA port or pairing changed during rotation. Inspect Controller options.");
         using var next = Identity.Open(journal.Next);
         try
@@ -259,6 +269,11 @@ internal static class ControllerRotation
 
     private static async Task Check(Endpoint target, int port, X509Certificate2 cert, CancellationToken ct)
     {
+        if (target.Linux)
+        {
+            await LinuxCertificates.Check(target, port, cert, ct);
+            return;
+        }
         var reply = await Remote.Request(target.Address, port, cert, target.Agent, "status", ct);
         RequireIdle(reply);
         RequireRotation(reply);
@@ -287,6 +302,11 @@ internal static class ControllerRotation
 
     internal static async Task Switch(Endpoint target, int port, X509Certificate2 previous, X509Certificate2 next, CancellationToken ct)
     {
+        if (target.Linux)
+        {
+            await LinuxCertificates.Switch(target, port, previous, next, ct);
+            return;
+        }
         string pin = Protocol.Pin(next);
         async Task Exchange(X509Certificate2 cert, string action, string expected)
         {

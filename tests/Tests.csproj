@@ -5,8 +5,16 @@
   <ItemGroup>
     <EmbeddedResource Include="..\Shared\AgentSetup.ps1" LogicalName="AgentSetup.ps1" />
     <Compile Include="..\wu-fu.Rda\LocalInstall.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxKeys.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxSetup.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxWorker.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxUpgrade.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxServer.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\LinuxPackages.cs" />
+    <Compile Include="..\wu-fu.LinuxRda\PackageDiagnostics.cs" />
     <EmbeddedResource Include="..\wu-fu.Native\Modules\Ad\Bootstrap.ps1" LogicalName="Bootstrap.ps1" />
-    <PackageReference Include="System.DirectoryServices.Protocols" Version="8.0.2" />
+    <PackageReference Include="System.DirectoryServices.Protocols" />
+    <PackageReference Include="SSH.NET" />
     <Compile Include="..\Shared\*.cs" />
     <Compile Include="..\wu-fu.Native\*.cs" Exclude="..\wu-fu.Native\Program.cs" />
     <Compile Include="..\wu-fu.Native\Modules\**\*.cs" />

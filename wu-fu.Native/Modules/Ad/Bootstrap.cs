@@ -39,6 +39,7 @@ internal static class Bootstrap
     public static async Task<string> Run(Target host, Options options, string action, string? owner,
         string? agent, CancellationToken ct)
     {
+        if (host.Ssh != null) throw new InvalidOperationException(SshProvider.NoAgent);
         if (host.AgentOnly) throw new InvalidOperationException(Remote.ManualService);
         var start = Prepare(action, host.Credential);
         start.Environment["WF_HOST"] = host.Address;

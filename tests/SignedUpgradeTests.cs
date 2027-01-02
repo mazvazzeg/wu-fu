@@ -14,13 +14,19 @@ internal static class SignedUpgradeTests
     // this build's signed RDA and sidecars. No service is installed or stopped.
     internal static async Task Package(X509Certificate2 server, X509Certificate2 owner, Action<bool, string> check)
     {
+        await Package(server, owner, check, unified: false);
+        await Package(server, owner, check, unified: true);
+    }
+
+    private static async Task Package(X509Certificate2 server, X509Certificate2 owner, Action<bool, string> check, bool unified)
+    {
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = lifetime.Token;
         string pin = Protocol.Pin(server), clientPin = Protocol.Pin(owner);
         var host = new Target("pilot", "127.0.0.1", false, []) { AgentOnly = true };
         var current = Build.AgentVersion;
         var old = new Version(current.Major, current.Minor, current.Build, current.Revision - 1);
-        var previous = new Reply(old.ToString(), CanUpgrade: true);
+        var previous = new Reply(old.ToString(), CanUpgrade: true, UnifiedManifest: unified);
         var temp = Directory.CreateTempSubdirectory("wu-fu-package-");
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -42,8 +48,16 @@ internal static class SignedUpgradeTests
             check(upgraded.Version == Build.FileVersion && staged != null,
                 $"signed RDA {old} -> {upgraded.Version} over mutual TLS with pinned reconnect");
             var proof = ReleaseProof.Read(staged!).Verify();
-            await proof.CheckFile(Path.Combine(staged!, "wu-fu-rda.exe"), true, ct);
+            check((proof.LinuxHash != null) == unified, unified ?
+                "capable RDA received the unified manifest" : "older RDA received only the Windows manifest");
+            string stagedAgent = Path.Combine(staged!, "wu-fu-rda.exe");
+            await proof.CheckFile(stagedAgent, true, ct);
             check(proof.Version == current, "staged portable RDA and both sidecars verified");
+            using var selfCheck = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                stagedAgent, "--verify-release") { UseShellExecute = false })
+                ?? throw new Exception("Could not start the staged RDA verification.");
+            await selfCheck.WaitForExitAsync(ct);
+            check(selfCheck.ExitCode == 0, "upgraded RDA accepts its installed manifest at startup");
         }
         finally
         {
@@ -107,6 +121,37 @@ internal static class SignedUpgradeTests
         Reject(() => Sign(a, Content(Build.FileVersion).Replace("wu-fu.exe", "wu-fu-rda.exe")).Verify(keys), "duplicate RDA rejected");
         Reject(() => Sign(a, Content(Build.FileVersion).Replace(image.Length.ToString(), "200000000")).Verify(keys), "oversized signed payload rejected");
 
+        string prefix = Content(Build.FileVersion);
+        string linux = $"{digest}  wu-fu-rda-linux-x64\n";
+        string trailer = $"# Windows-upgrade-signature {Convert.ToBase64String(first.Signature)}\n";
+        string full = prefix + linux + trailer;
+        var unified = Sign(a, full);
+        var parsed = unified.Verify(keys);
+        await LinuxRdaTests.RejectUpgrades(owner, keys, first, unified, image, check);
+        check(parsed.LinuxHash == digest && parsed.WindowsProof!.Manifest.SequenceEqual(first.Manifest) &&
+            parsed.WindowsProof.Signature.SequenceEqual(first.Signature) && parsed.WindowsProof.Verify(keys) == first.Verify(keys),
+            "unified release retains a byte-exact signed upgrade for old RDAs");
+        check(Sign(a, prefix + linux + linux.Replace("x64", "arm64") + trailer).Verify(keys).LinuxHash == digest,
+            "additional platform hashes preserve Linux x64 binding");
+        Reject(() => Sign(a, prefix + linux + linux + trailer).Verify(keys), "duplicate Linux hash rejected");
+        Reject(() => Sign(a, full.Replace("linux-x64", "linux-arm64")).Verify(keys), "missing Linux x64 hash rejected");
+        Reject(() => Sign(a, prefix + linux + linux.Replace("linux-x64", "../payload") + trailer).Verify(keys),
+            "platform manifest never accepts paths");
+        Reject(() => Sign(a, prefix + linux).Verify(keys), "missing compatibility signature rejected");
+        Reject(() => Sign(a, full.Replace(new string('A', 64), new string('B', 64))).Verify(keys),
+            "Windows compatibility signature must match this exact build");
+        Reject(() => (unified with { Manifest = Encoding.ASCII.GetBytes(full.Replace(linux, new string('F', 64) +
+            "  wu-fu-rda-linux-x64\n")) }).Verify(keys), "Linux hash covered by the release signature");
+        using (var stream = new MemoryStream(image))
+        {
+            check(await LinuxDeployment.VerifyPayload(stream, parsed, default) == digest && stream.Position == 0,
+                "Linux upload checks the signed hash and rewinds the verified stream");
+            Reject(() => LinuxDeployment.VerifyPayload(stream, first.Verify(keys), default).GetAwaiter().GetResult(),
+                "legacy proof cannot authorize Linux deployment");
+            Reject(() => LinuxDeployment.VerifyPayload(stream, parsed with { LinuxHash = new string('0', 64) }, default)
+                .GetAwaiter().GetResult(), "wrong Linux hash blocks transfer");
+        }
+
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var temp = Directory.CreateTempSubdirectory("wu-fu-verify-");
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -133,7 +178,7 @@ internal static class SignedUpgradeTests
 
         try
         {
-            check((await Status()).CanUpgrade, "paired agent advertises signed upgrades");
+            check(await Status() is { CanUpgrade: true, UnifiedManifest: true }, "paired agent advertises unified signed upgrades");
             using (var truncated = new MemoryStream())
             {
                 await Protocol.Send(truncated, first, Wire.Default.ReleaseProof, stop.Token);

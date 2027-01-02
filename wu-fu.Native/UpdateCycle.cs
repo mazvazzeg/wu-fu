@@ -36,6 +36,7 @@ internal sealed class InstallHistory(PatchId[]? completed = null, HoldStore? hol
     internal RunRecorder? Recorder { get; init; }
     internal PlanProgress? Progress { get; init; }
     private readonly HashSet<PatchId> installed = new(completed ?? []);
+    private readonly HashSet<PatchId> keptBack = [];
     private readonly HashSet<PatchId> requiresInput = new(interactive ?? []);
     internal PatchId[]? Interactive => requiresInput.Count == 0 ? null : requiresInput.ToArray();
     internal PatchId[] Snapshot() => installed.ToArray();
@@ -46,6 +47,7 @@ internal sealed class InstallHistory(PatchId[]? completed = null, HoldStore? hol
         if (pass.Packages != null)
             foreach (var receipt in pass.Packages)
                 if (receipt is { Interactive: true, Skipped: true }) requiresInput.Add(receipt.Identity);
+                else if (AptPreview.Deferred(receipt)) keptBack.Add(receipt.Identity);
         if (pass.SuccessfulPass(ids))
             installed.UnionWith(ids.Except(pass.Remaining ?? [])
                 .Except(pass.Packages?.Where(p => p.Skipped).Select(p => p.Identity) ?? []));
@@ -53,6 +55,8 @@ internal sealed class InstallHistory(PatchId[]? completed = null, HoldStore? hol
 
     internal ScanResult Flag(ScanResult scan, Action<string> report)
     {
+        if (scan is PackageScan linux && keptBack.Count != 0)
+            scan = linux with { KeptBack = linux.KeptBack.Union(keptBack).ToHashSet() };
         if (scan.Error != null || scan.Warning != null || scan.RestartScheduled || scan.Updates.Length == 0) return scan;
         if (requiresInput.Count > 0)
             scan = scan with { Updates = scan.Updates.Select(p => p.Identity is { } id && requiresInput.Contains(id)
@@ -71,12 +75,14 @@ internal sealed class InstallHistory(PatchId[]? completed = null, HoldStore? hol
         return holds?.Apply(host!, scan, newlyHeld) ?? scan with { Updates = offers };
     }
 
-    internal static ScanResult Eligible(ScanResult scan) => scan.ReofferedCount == 0 ? scan :
-        scan with { Updates = scan.Updates.Where(p => !p.Reoffered).ToArray() };
+    internal static ScanResult Eligible(ScanResult scan) => !scan.Updates.Any(p => p.Reoffered || p.PackageHeld) ? scan :
+        scan with { Updates = scan.Updates.Where(p => !p.Reoffered && !p.PackageHeld).ToArray() };
 
     internal ScanResult FollowUp(ScanResult scan, Action<string> report)
     {
         var eligible = Eligible(scan);
+        if (keptBack.Count != 0)
+            eligible = eligible with { Updates = eligible.Updates.Where(p => p.Identity == null || !keptBack.Contains(p.Identity)).ToArray() };
         if (requiresInput.Count > 0)
             eligible = eligible with { Updates = eligible.Updates.Where(p =>
                 p.Identity == null || !requiresInput.Contains(p.Identity)).ToArray() };

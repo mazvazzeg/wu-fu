@@ -3,6 +3,8 @@
 [WU-FU](../README.md) · [Configuration sample](../wu-fu.conf.SAMPLE) · [Security](../SECURITY.md)
 
 - [Startup action](#startup-action)
+- [Linux hosts, SSH login and agent setup](ssh.md#first-connection)
+- [Linux installation settings](ssh.md#linux-installation-settings)
 - [Certificate renewal](#certificate-renewal)
 - [Saving settings](#saving-settings)
 
@@ -15,8 +17,9 @@ shows `[x]` when fully selected and `[-]` when partially selected. Pressing Spac
 on a partial group selects its remaining hosts. Hosts in multiple groups share
 one selection and are scanned once.
 
-Press **S** to scan only the marked computers. **Clearing the last mark
-leaves no targets.** Use **+** to select all listed computers. The header shows
+Press **S** to scan marked computers in the current view. With no visible
+marks, **S** scans the highlighted computer. Mark a group explicitly to scan
+its members. Use **+** to select all listed computers. The header shows
 the current scope and count. Press **F10** to leave. Idle review loads configured
 directory inventories but never probes or changes listed hosts. With redirected I/O,
 idle mode prints the plan and exits successfully.

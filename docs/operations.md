@@ -85,6 +85,55 @@ does not identify the resolved proxy for a particular request. The controller
 also prints this information in plain mode and appends results to
 `%LOCALAPPDATA%\wu-fu\logs\updates-YYYYMMDD.log`.
 
+### Update logs
+
+Highlight a paired Windows or Linux computer and choose **F2 → View RDA log**.
+You can also open it from update review while an install is running. The viewer
+reads the highlighted computer only, regardless of which hosts are marked.
+Remote viewing requires build 105 or later. Upgrade older Windows agents with
+**P**. For Linux agents installed before build 111, [read the local log](ssh.md#diagnosing-package-failures)
+before [removing and redeploying](ssh.md#uninstall-or-redeploy-a-linux-rda).
+
+| Key | Action |
+| --- | --- |
+| Up / Down, PgUp / PgDn | Scroll through entries |
+| Home / End | Jump to the oldest or newest entry in this file |
+| F5 | Fetch a fresh snapshot and show its newest entries |
+| Tab | Switch between the current log and the previous rotated file |
+| Esc | Cancel the read or return to the previous screen |
+
+The viewer uses the existing paired connection with mutual TLS. It requests
+only the agent's own log, with no SSH or WinRM sign-in. The snapshot stays
+in memory. The controller does not append remote log contents to its logs.
+Read errors and common failure messages appear in yellow. Closing the viewer
+leaves the host's jobs running.
+
+The controller writes a daily log for all hosts at
+`%LOCALAPPDATA%\wu-fu\logs\updates-YYYYMMDD.log`. To follow one computer, open
+`%LOCALAPPDATA%\wu-fu\logs\hosts\updates-<host>-YYYYMMDD.log`. The filename
+uses the lowercase inventory name. Long or unusual names use a hash.
+Linux entries distinguish direct SSH from Linux RDA (mTLS) and include
+the endpoint. Before build 104 the controller labeled both paths SSH.
+
+On direct SSH hosts, use the controller's per-host log and the package
+manager's own logs. The remote viewer requires a paired RDA.
+
+On agents running build 104 or later, match the install's `op=` value
+with the one in the controller log. Agent times are UTC. Controller times
+include the local offset.
+
+| Agent | Local log |
+| --- | --- |
+| Windows | `%ProgramFiles%\wu-fu-rda\rda.log` |
+| Linux | `/var/lib/wu-fu-rda/rda.log` (root only) |
+
+Agent logs include package progress, results and scheduled restarts.
+Each agent rolls its log at 4 MiB, retains the previous file as `rda.log.1`
+and removes both on uninstall. Copy relevant entries before removal.
+See [Linux package diagnostics](ssh.md#diagnosing-package-failures) for APT and DNF.
+
+### Comparing Windows Update results
+
 When Windows Settings and WU-FU disagree, compare the machine name, check
 time and source in **F3** with the Windows Settings screen. A scan first reads
 the selected service's local WUA cache when available, then explicitly requests
@@ -123,7 +172,8 @@ Use **F5** to install or **Shift+F5** to install and restart in either view.
 
 * In the tree, **F5** queues a fresh scan and all eligible updates for the marked hosts.
   To use the last successful scans, choose **F2 → Scanned updates to JOB**.
-  Hosts in multiple groups appear once. No marks means no install.
+  Hosts in multiple groups appear once. With no visible marks, the highlighted
+  computer is the only target. A whole OU must be marked explicitly.
 * In a computer's update review, mark one or more updates. With no marks,
   the highlighted update is used. Only this computer is affected. Cancelling
   confirmation keeps the marks. Leaving the review clears the update marks.

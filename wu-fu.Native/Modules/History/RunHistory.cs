@@ -14,6 +14,7 @@ internal sealed class HostReport
     public DateTimeOffset? Ended { get; set; }
     public string Outcome { get; set; } = "Queued";
     public string Detail { get; set; } = "";
+    public bool PartialRepositories { get; set; }
     public RestoreOutcome? RestorePoint { get; set; }
     public List<ReportPackage> Packages { get; init; } = [];
     public TimeSpan Observed { get; set; }
@@ -69,7 +70,8 @@ internal sealed class HostReport
             var p = Packages[i];
             if (!requested.Contains(p.Id)) continue;
             var result = pass.Packages?.FirstOrDefault(r => r.Identity == p.Id);
-            string status = result is { Interactive: true } ? $"Skipped (INTERACTIVE) {result.Error}" :
+            string status = result != null && AptPreview.Deferred(result) ? $"Skipped ({result.Error})" :
+                result is { Interactive: true } ? $"Skipped (INTERACTIVE) {result.Error}" :
                 result is { Skipped: true } ? result.Error == "Batch aborted" ?
                 "Skipped (batch aborted)" : $"Skipped (MANUAL) {result.Error}" :
                 result != null ? result.Installed ? "Installed" : "Failed " + result.Error :
@@ -228,6 +230,7 @@ internal sealed class RunRecorder(RunArchive archive, RunReport run)
     internal void Pass(Target target, PatchId[] ids, ScanResult pass) => Change(target, h =>
     {
         h.Record(ids, pass);
+        h.PartialRepositories |= pass is PackageScan { PartialRepositories: true };
         h.RestorePoint ??= pass.RestorePoint;
         h.After = target.WindowsLabel(release: true);
     });
@@ -236,6 +239,8 @@ internal sealed class RunRecorder(RunArchive archive, RunReport run)
     {
         h.Ended = h.Started == null ? null : DateTimeOffset.UtcNow;
         h.Detail = row.State;
+        h.PartialRepositories |= row.Result is PackageScan { PartialRepositories: true };
+        if (h.PartialRepositories) h.Detail += " | " + PackageScan.RepositoryWarning;
         if (skipped && h.Started == null)
             for (int i = 0; i < h.Packages.Count; i++)
                 if (h.Packages[i].Outcome == "Selected")
@@ -258,7 +263,7 @@ internal sealed class RunRecorder(RunArchive archive, RunReport run)
             row.LimitReached || row.OnlyReoffers || row.CleanupWarning ? "Warning" :
             row.Failed ? "Failed" : row.Result?.RestartScheduled == true ? "Restart scheduled" :
             row.Result?.RebootRequired == true ? "Reboot pending" :
-            h.RestorePoint is { Created: false } || h.Packages.Any(p => p.Outcome != "Installed") ? "Warning" : "Success";
+            h.PartialRepositories || h.RestorePoint is { Created: false } || h.Packages.Any(p => p.Outcome != "Installed") ? "Warning" : "Success";
     });
 
     internal void End()

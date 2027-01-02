@@ -12,7 +12,7 @@ internal static class MenuTests
             for (int i = 0; i < down; i++) menu.Input(new('\0', ConsoleKey.DownArrow, false, false, false));
             return menu.Input(new('\r', ConsoleKey.Enter, false, false, false));
         }
-        check(Choose(new(options, MenuView.Tree), 0, 3)?.Key == ConsoleKey.X &&
+        check(Choose(new(options, MenuView.Tree), 0, 3)?.Key == ConsoleKey.U &&
             Choose(new(options, MenuView.Tree), 0, 5)?.Key == ConsoleKey.F3, "Hosts menu removal and F3 information");
         check(Choose(new(options, MenuView.Tree), 1, 1) is { Key: ConsoleKey.F5, Modifiers: 0 } &&
             Choose(new(options, MenuView.Updates), 0, 2) is { Key: ConsoleKey.F5, Modifiers: ConsoleModifiers.Shift },
@@ -124,17 +124,53 @@ internal static class MenuTests
         bool Offers(CommanderMenu menu, ConsoleKey key, bool shift = false) =>
             menu.Available().Any(item => item.Key == key && item.Shift == shift);
         var blank = Open(empty);
-        check(!Offers(blank, ConsoleKey.S) && !Offers(blank, ConsoleKey.P) && !Offers(blank, ConsoleKey.I) &&
-            !Offers(blank, ConsoleKey.F5) && !Offers(blank, ConsoleKey.Spacebar) && Offers(blank, ConsoleKey.F7) &&
+        var pairedLinux = new Target("paired.invalid", "192.0.2.1", false, []) { Ssh = new(), LinuxEnrolled = true };
+        var directLinux = new Target("direct.invalid", "192.0.2.2", false, []) { Ssh = new() };
+        var logTree = new ReviewSelection([pairedLinux, directLinux]);
+        var linuxA = pairedLinux with { Credential = "ssh", Custom = true };
+        var linuxB = directLinux with { Credential = "ssh", Custom = true };
+        var linuxTree = new ReviewSelection([linuxA, linuxB]);
+        check(!Offers(Open(linuxTree), ConsoleKey.U) && Offers(Open(linuxTree, focus: 1), ConsoleKey.U) &&
+            !Offers(Open(linuxTree, focus: 1), ConsoleKey.X), "U falls back to one host, never an unmarked group or X");
+        linuxTree.Toggle(0);
+        var batch = Open(linuxTree).Available().Single(i => i.Key == ConsoleKey.U);
+        check(batch.Label.Contains("2 hosts") && !batch.Label.Contains(linuxA.Name) &&
+            Open(linuxTree, activeRows: [Row.Queued(linuxA)]).Available().Single(i => i.Key == ConsoleKey.U).Label.Contains(linuxB.Name),
+            "U from a marked group targets the eligible hosts and excludes a busy host");
+        check(!Offers(Open(linuxTree, deferred: true), ConsoleKey.U) &&
+            !Offers(Open(linuxTree, activeRows: [Row.Queued(linuxA), Row.Queued(linuxB)]), ConsoleKey.U) &&
+            Open(linuxTree, new UpdateReview(new Row(linuxA, Result: new([], false))), focus: 1)
+                .Available().Single(i => i.Key == ConsoleKey.U).Label.Contains(linuxA.Name),
+            "U respects deferred queues, busy hosts and the single host in package review");
+        var selected = RdaRemoval.Candidates([linuxA, linuxB, linuxB with { Name = "alias" },
+            hosts[0] with { AgentOnly = true }, hosts[2], directLinux with { Address = "192.0.2.3" }], parked, [], false, out var reason);
+        check(reason == null && selected.SequenceEqual([linuxA, linuxB]) &&
+            Dashboard.TaskLabel(Dashboard.TreeAction.Uninstall, null, 0) == "RDA Uninstall",
+            "uninstall queues once per address, excluding local, agent-only Windows and missing SSH credentials");
+        var liveLog = Open(logTree, activeRows: [new Row(pairedLinux)], focus: logTree.Entries.FindIndex(e => e.Members[0] == pairedLinux));
+        check(liveLog.Available().Single(i => i.LogHost != null).LogHost == pairedLinux &&
+            Open(logTree, new UpdateReview(new Row(pairedLinux, Result: new([], false)))).Available().Any(i => i.LogHost == pairedLinux) &&
+            !Open(new ReviewSelection([directLinux])).Available().Any(i => i.LogHost != null),
+            "F2 log follows the highlighted paired host in tree and review, including during work, and hides for direct SSH");
+        check(Offers(blank, ConsoleKey.S) && Offers(blank, ConsoleKey.P) && !Offers(blank, ConsoleKey.I) &&
+            Offers(blank, ConsoleKey.F5) && !Offers(blank, ConsoleKey.Spacebar) && Offers(blank, ConsoleKey.F7) &&
             !blank.Available().Any(i => i.Plan is PlanCommand.Load or PlanCommand.Clear or PlanCommand.Resume),
-            "F2 hides actions without marks, HOLD hosts, saved plans or recovery");
-        check(blank.Disabled(new("Assessment", ConsoleKey.A))?.Contains("Mark") == true &&
-            Choose(blank, 0, 1) == null && !blank.Closed, "F9 explains disabled commands and blocks Enter");
+            "F2 offers actions on the cursor target without enabling absent plans");
+        var noFocus = Open(empty, focus: -1);
+        check(noFocus.Disabled(new("Assessment", ConsoleKey.A))?.Contains("Mark") == true &&
+            Choose(noFocus, 0, 1) == null && !noFocus.Closed, "F9 explains disabled commands and blocks Enter without focus");
+        var focusHost = empty.Entries[1];
+        empty.Update(draft.Choices[1].Row);
+        check(empty.ScanTargets(focusHost).Single() == hosts[1] && empty.DeploymentTargets(focusHost).Single() == hosts[1] &&
+            InstallPlan.QueueSelection(empty, null, new(), false, true, focusHost)!.Choices.Single().Row.Host == hosts[1] &&
+            InstallPlan.QueueSelection(empty, null, new(), true, false, focusHost)!.Choices.Single().Row.Host == hosts[1] &&
+            empty.Count == 0, "cursor target scopes assessment, deployment and both queue modes without marking");
         empty.Toggle(0);
+        check(empty.ScanTargets(focusHost).Single() == hosts[0], "visible marks override the cursor target");
         var freshMenu = Open(empty);
-        check(blank.Available().All(i => i.Selection == SelectionCommand.None) &&
+        check(blank.Available().Any(i => i.Selection == SelectionCommand.Save) &&
             freshMenu.Available().Single(i => i.Selection == SelectionCommand.Save).Label == "Save selection...",
-            "F2 offers save for marked computers only");
+            "F2 saves the cursor target or marked computers");
         var storage = new SelectionStore(SelectionStore.PathFor(library));
         try
         {
@@ -165,9 +201,10 @@ internal static class MenuTests
         check(Offers(otherMenu, ConsoleKey.S) && Offers(otherMenu, ConsoleKey.F5) &&
             otherMenu.Available().Any(i => i.Key == ConsoleKey.F8 && i.Label.Contains("Resume")),
             "independent work is available while another host waits and paused state says Resume");
-        check(!Offers(Open(empty, focus: 2), ConsoleKey.X) && !Offers(Open(empty, focus: 2), ConsoleKey.F4) &&
+        check(Offers(Open(empty, focus: 2), ConsoleKey.U) &&
+            !Offers(Open(new ReviewSelection(hosts), focus: 2), ConsoleKey.U) && !Offers(Open(empty, focus: 2), ConsoleKey.F4) &&
             !Offers(new CommanderMenu(options, MenuView.Host, context: CommandContext.Host(hosts[0])), ConsoleKey.K),
-            "host context blocks local management and missing credential references");
+            "U follows remote marks even on a local cursor, while local management remains blocked");
         var restoreMenu = Open(empty, deferred: true);
         check(!Offers(restoreMenu, ConsoleKey.F8) && !Offers(restoreMenu, ConsoleKey.F6) &&
             restoreMenu.Available().Any(i => i.Plan == PlanCommand.Queue && i.Label.Contains("Restore")),
@@ -209,6 +246,12 @@ internal static class MenuTests
         check(emptyHold.Snapshot().Hosts is [{ Restart: false, Updates: null }] &&
             emptyHold.Candidates(options, []).Length == 0, "Insert adds once to HOLD without reboot or exact packages");
         var choices = editor.ActionsFor(parked, parked, [], options, empty, true);
+        emptyHold.Toggle(ConsoleKey.Spacebar);
+        var fallbackActions = editor.ActionsFor(emptyHold, emptyHold, [], options, empty, true);
+        check(fallbackActions.Any(a => a.Plan == PlanCommand.StartMarkedHold && a.Label.Contains("highlighted")) &&
+            fallbackActions.Any(a => a.Key == ConsoleKey.S && a.Label.Contains("highlighted")) &&
+            emptyHold.SaveScope(options, empty, true).Hosts.Length == 1 && emptyHold.Included().Length == 0,
+            "F7 saves or starts the cursor target without changing empty HOLD marks");
         check(choices.Any(i => i.Plan == PlanCommand.StartMarkedHold && i.Hint == "" && i.Label.Contains("marked")) &&
             choices.Any(i => i.Plan == PlanCommand.StartAllHold && i.Hint == "" && i.Label.Contains("all")) &&
             choices.Any(i => i.Key == ConsoleKey.F3) && choices.All(i => i.Key is not (ConsoleKey.G or ConsoleKey.I)),

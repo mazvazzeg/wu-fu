@@ -45,7 +45,7 @@ internal static partial class WindowsCredential
     {
         string target = TargetName(reference, kind);
         if (!CredReadW(target, 1, 0, out var pointer))
-            throw new InvalidOperationException(kind == CredentialKind.Smtp
+            throw new InvalidOperationException(kind == CredentialKind.SshPassword ? $"Missing SSH password credential {reference}." : kind == CredentialKind.Smtp
                 ? $"Cannot read SMTP credential {reference}. Run wu-fu.exe --set-smtp-credential {reference} under this account."
                 : $"Cannot read Windows credential {target}. Run wu-fu.exe --credentials or --set-credential {reference} under this account.");
         try
@@ -57,12 +57,36 @@ internal static partial class WindowsCredential
             for (int i = 0; i < entry.BlobSize; i += 2)
                 password.AppendChar((char)Marshal.ReadInt16(entry.Blob, i));
             password.MakeReadOnly();
-            if (kind == CredentialKind.Smtp) return new NetworkCredential(entry.User, password);
+            if (kind != CredentialKind.Windows) return new NetworkCredential(entry.User, password);
             string[] parts = entry.User.Split('\\', 2);
             return parts.Length == 2 ? new NetworkCredential(parts[1], password, parts[0])
                 : new NetworkCredential(entry.User, password);
         }
         finally { CredFree(pointer); }
+    }
+
+    internal static NetworkCredential SshPassword(string name) => ReadAccount(name, CredentialKind.SshPassword);
+
+    internal static Renci.SshNet.PrivateKeyFile SshKey(CredentialInfo credential, string? passphrase)
+    {
+        if (credential.Kind != CredentialKind.SshPrivateKey || !CredReadW(credential.Target, 1, 0, out var pointer))
+            throw new InvalidOperationException("SSH private key unavailable.");
+        byte[]? data = null;
+        try
+        {
+            var entry = Marshal.PtrToStructure<Entry>(pointer);
+            if (Info(pointer) != credential || entry.BlobSize is < 1 or > SshPrivateKey.MaxBytes)
+                throw new InvalidDataException("SSH key changed or invalid. Reassess the host.");
+            data = GC.AllocateArray<byte>(entry.BlobSize, pinned: true);
+            Marshal.Copy(entry.Blob, data, 0, data.Length);
+            try { return SshPrivateKey.Open(data, passphrase); }
+            catch (Exception) { throw new InvalidDataException("Cannot load SSH key. Check format and key_passphrase_credential."); }
+        }
+        finally
+        {
+            if (data != null) CryptographicOperations.ZeroMemory(data);
+            CredFree(pointer);
+        }
     }
 
     public static void Save(Target host, string user, SecureString password)

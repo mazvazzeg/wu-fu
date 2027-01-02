@@ -4,8 +4,10 @@
     <RootNamespace>WuFu.Native</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\wu-fu.LinuxRda\PackageDiagnostics.cs" Link="Modules\Linux\PackageDiagnostics.cs" />
     <EmbeddedResource Include="..\Shared\AgentSetup.ps1" LogicalName="AgentSetup.ps1" />
-    <PackageReference Include="System.DirectoryServices.Protocols" Version="8.0.2" />
+    <PackageReference Include="System.DirectoryServices.Protocols" />
+    <PackageReference Include="SSH.NET" />
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <EmbeddedResource Include="Modules\Ad\Bootstrap.ps1" LogicalName="Bootstrap.ps1" />
     <!-- "cs" is source code here. Keep the helper out of the Czech satellite assembly. -->

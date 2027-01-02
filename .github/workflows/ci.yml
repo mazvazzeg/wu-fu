@@ -1,4 +1,4 @@
-name: Windows checks
+name: Windows and Linux checks
 on:
   push:
   pull_request:
@@ -8,6 +8,24 @@ permissions:
   contents: read
 
 jobs:
+  linux-agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish self-contained Linux agent
+        run: dotnet publish wu-fu.LinuxRda/wu-fu.LinuxRda.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-test
+      - name: Test enrollment and mutual TLS inside an isolated systemd unit
+        run: |
+          sudo systemd-run --wait --pipe --collect -p PrivateNetwork=yes -p PrivateTmp=yes \
+            -p TemporaryFileSystem=/var/lib -p ProtectSystem=full \
+            /usr/bin/python3 "$PWD/tests/linux-smoke.py" "$PWD/artifacts/linux-test/wu-fu-rda-linux-x64"
+
   verify:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -17,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
       - name: Build self-contained projects
         run: dotnet build .\wu-fu.sln -c Release
       - name: Test controller and agent

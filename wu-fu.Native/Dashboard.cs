@@ -2,12 +2,13 @@ namespace WuFu.Native;
 
 internal static partial class Dashboard
 {
-    internal enum TreeAction { Idle, Assess, Deploy, Scan, Install, Mixed }
+    internal enum TreeAction { Idle, Assess, Deploy, Scan, Install, Mixed, Uninstall }
 
-    private static string TaskLabel(TreeAction action, InstallPlan? plan, int index) => action switch
+    internal static string TaskLabel(TreeAction action, InstallPlan? plan, int index) => action switch
     {
         TreeAction.Assess => "Assessment",
-        TreeAction.Deploy => "Deploy",
+        TreeAction.Deploy => "RDA Deploy",
+        TreeAction.Uninstall => "RDA Uninstall",
         TreeAction.Scan => "Scan",
         TreeAction.Install when plan?.PendingOnly == true => "Reboot",
         TreeAction.Install when plan?.Choices[index].Restart == true => "Install + reboot",
@@ -45,7 +46,8 @@ internal static partial class Dashboard
         bool logFailed = false;
         var gate = new object();
         var ct = stop.Token;
-        var action = options.AssessFirst ? TreeAction.Assess : options.StartImmediately ? TreeAction.Scan : TreeAction.Idle;
+        var action = options.Mode == Mode.Deploy && options.Targets.All(t => t.Ssh != null) ? TreeAction.Deploy :
+            options.AssessFirst ? TreeAction.Assess : options.StartImmediately ? TreeAction.Scan : TreeAction.Idle;
         InstallPlan? installation = null;
         InstallPlan? confirmation = null;
         int recoveryCount = 0;
@@ -56,6 +58,7 @@ internal static partial class Dashboard
         PlanStore? writer = null;
         string? statePath = options.StateFile;
         bool interactive = !plain && options.RunPlan == null;
+        SshTrustQueue? sshTrust = interactive ? new() : null;
         QueueChange? Change(Func<QueueState, QueueState> update)
         {
             if (!interactive || options.StateFile == null) return null;
@@ -114,11 +117,16 @@ internal static partial class Dashboard
                 if (!writeLog(new Row(dc, "Domain controller detected", Done: true), null)) logFailed = true;
         }
         LogRoles(options.Targets);
-        Batch Launch(TreeAction kind, Row[] work, InstallPlan? plan = null, PlanRun? run = null, bool restoring = false)
+        Batch Launch(TreeAction kind, Row[] work, InstallPlan? plan = null, PlanRun? run = null, bool restoring = false,
+            Dictionary<string, RdaRemoval>? removals = null)
         {
             if (interactive && !restoring && plan == null && work.Length > 0)
                 Persist(q => q.Add(work.Select(r => r.Host.Name)) with {
-                    Tasks = q.Tasks.Concat(work.Select(r => new PendingTask(kind, r.Host.Name, r.Host.Address, r.Host.Local))).ToArray()
+                    Tasks = q.Tasks.Concat(work.Select(r => new PendingTask(kind, r.Host.Name, r.Host.Address, r.Host.Local,
+                        r.Host.Ssh, r.Host.Ssh == null && kind != TreeAction.Uninstall ? null : r.Host.Credential,
+                        kind == TreeAction.Deploy && r.Host.Ssh != null && !r.Host.LinuxEnrolled ? r.Host.OfferedKey : null,
+                        kind == TreeAction.Deploy && r.Host.LinuxEnrolled ? LinuxPairing.Find(r.Host)?.Binding : null,
+                        removals?[r.Host.Name]))).ToArray()
                 });
             if (active.Count == 0)
             {
@@ -128,6 +136,8 @@ internal static partial class Dashboard
             }
             for (int i = 0; i < work.Length; i++)
                 work[i] = work[i] with { State = TaskLabel(kind, plan, i) + " queued" };
+            if (interactive && active.Count == 0)
+                sshTrust = new SshTrustQueue();
             var batch = new Batch(kind, work, plan, run, pool.Tickets(work.Length));
             lock (gate)
             {
@@ -197,21 +207,40 @@ internal static partial class Dashboard
                 int? workPercent = row.WorkPercent;
                 bool cleanupWarning = false;
                 Guid? unusedTicket = null;
+                Guid? installOperation = restarting ? row.InstallOperation : null;
+                var loggedIssues = new HashSet<string>();
+                if (row.Host.Ssh != null && action is TreeAction.Scan or TreeAction.Install)
+                    row.Host.RepositoryIssues = [];
                 void Report(string state, string? version = null, ScanResult? result = null, bool done = false, bool failed = false,
                     Readiness? readyFor = null, DcAssessment? check = null, bool waiting = false, bool continueQueue = false)
                 {
                     lock (gate)
                     {
+                        if (result is PackageScan packages)
+                        {
+                            foreach (var p in packages.Offers.Where(p => p.KeptReason != null))
+                            {
+                                string line = $"APT | KEPT {p.Name}:{p.Architecture} | {p.KeptReason}";
+                                if (loggedIssues.Add(line) && !writeLog(row with { State = Clean(line) }, installation?.Choices[i]))
+                                    logFailed = true;
+                            }
+                            if (packages.KeptUnknown && loggedIssues.Add(PackageScan.KeptWarning) &&
+                                !writeLog(row with { State = PackageScan.KeptWarning }, installation?.Choices[i])) logFailed = true;
+                        }
+                        if (action is TreeAction.Scan or TreeAction.Install)
+                            foreach (string issue in row.Host.RepositoryIssues)
+                                if (loggedIssues.Add(issue) && !writeLog(row with { State = Clean(issue) }, installation?.Choices[i]))
+                                    logFailed = true;
                         row = rows[i] = row with { State = Clean(state), Version = version ?? row.Version, LimitReached = limitReached,
                             Cycle = installation?.Choices[i].Cycle, Completed = completed, ContinueQueue = continueQueue,
-                            WorkPercent = workPercent, CleanupWarning = cleanupWarning,
+                            WorkPercent = workPercent, CleanupWarning = cleanupWarning, InstallOperation = installOperation,
                             Result = result, Done = done, Failed = failed, ReadyFor = readyFor, Check = check, Waiting = waiting };
                         var message = $"{DateTime.Now:HH:mm:ss}  {row.Host.Label}  {row.State}";
                         if (done) recorder?.Finish(row);
                         if (plain)
                         {
                             Console.WriteLine(message);
-                            if (done && (row.Host.Local || row.Host.ReportedAgent != null))
+                            if (done && (row.Host.Local || row.Host.Ssh != null || row.Host.ReportedAgent != null))
                                 Console.WriteLine($"  {row.Host.VersionDetails(row.Version)}");
                             if (done && row.Host.IsDc) Console.WriteLine($"  AD DC  {row.Host.RoleDetails}");
                             if (result?.Info is { } info)
@@ -221,11 +250,13 @@ internal static partial class Dashboard
                                 if (info.Scan is { } trace)
                                     Console.WriteLine(Clean($"  {row.Host.Label}  {trace.Summary} | Prior KBs: {trace.PriorKbs}"));
                             }
-                            if (result != null)
+                            if (result is PackageScan linux)
+                                foreach (var package in linux.Offers) Console.WriteLine("  " + Clean(package.Summary));
+                            else if (result != null)
                                 foreach (var item in result.Updates)
                                     Console.WriteLine("  " + Clean((item.Label(result.Info?.Route ?? options.Route) + " " + Detail(item)).TrimStart()));
                         }
-                        if ((action == TreeAction.Install || done && (result != null || row.Host.IsDc)) &&
+                        if ((action == TreeAction.Install || done && (action == TreeAction.Uninstall || result != null || row.Host.IsDc || row.Host.Ssh != null)) &&
                             !writeLog(row, installation?.Choices[i]))
                         {
                             logFailed = true;
@@ -236,7 +267,7 @@ internal static partial class Dashboard
                 async Task CompleteInstall(string summary, ScanResult result)
                 {
                     var readiness = Readiness.Scan;
-                    if (installation!.AutoUninstallRda && !row.Host.Local && !row.Host.AgentOnly && !installation.PendingOnly)
+                    if (installation!.AutoUninstallRda && row.Host.UsesKerberos && !installation.PendingOnly)
                     {
                         bool parked;
                         lock (gate) parked = queue.Hold?.Contains(row.Host) == true;
@@ -273,20 +304,31 @@ internal static partial class Dashboard
                 }
                 try
                 {
-                    // Assess/scan/deploy have no install receipts. Claim them durably
+                    // Non-install tasks have no install receipts. Claim them durably
                     // before calling the module so a crash cannot dispatch one twice.
-                    if (interactive && installation == null) Persist(q => q.Remove(row.Host.Name));
+                    RdaRemoval? removalRequest = null;
+                    if (interactive && installation == null) Persist(q =>
+                    {
+                        if (action == TreeAction.Uninstall)
+                            removalRequest = q.Tasks.Single(t => t.Name == row.Host.Name && t.Action == action).Removal
+                                ?? throw new InvalidDataException("Missing uninstall confirmation.");
+                        return q.Remove(row.Host.Name);
+                    });
                     if (row.Host.SkipReason is { } reason)
                     {
                         Report($"Skipped: {reason}", done: true, failed: rows.Length == 1);
                         return;
                     }
-                    if (action is TreeAction.Assess or TreeAction.Deploy)
+                    if (action is TreeAction.Assess or TreeAction.Deploy or TreeAction.Uninstall)
                     {
                         void Progress(string state, string? version) => Report(state, version);
-                        var outcome = action == TreeAction.Deploy
-                            ? await deployment!.DeployAsync(row.Host, options, Progress, token)
-                            : await options.Module.AssessAsync(row.Host, options, Progress, token);
+                        var outcome = action switch
+                        {
+                            TreeAction.Uninstall => await removalRequest!.Run(row.Host, options, Progress, sshTrust!.ConfirmAsync, token),
+                            TreeAction.Deploy => await deployment!.DeployAsync(row.Host, options, Progress, token),
+                            _ => await options.Module.AssessAsync(row.Host, options, Progress, token,
+                                sshTrust == null ? null : sshTrust.ConfirmAsync)
+                        };
                         Report(outcome.Message, outcome.Version, done: true, failed: outcome.ReadyFor == Readiness.Issue,
                             readyFor: outcome.ReadyFor, check: outcome.Check);
                         return;
@@ -315,15 +357,18 @@ internal static partial class Dashboard
                             recorder?.Change(row.Host, h =>
                             {
                                 if (installation.Saved == null || h.Before == "-") h.Before = row.Host.WindowsLabel(release: true);
+                                h.PartialRepositories |= scan is PackageScan { PartialRepositories: true };
                                 h.Select(scan.Updates.Where(p => p.Reoffered), "Skipped (HOLD)");
-                                if (scan.RebootRequired || scan.Warning != null || scan.Error != null)
+                                h.Select(scan.Updates.Where(p => p.PackageHeld), "Skipped (APT hold)");
+                                if (scan.RebootRequired && row.Host.Ssh == null || scan.Warning != null || scan.Error != null)
                                     h.Select(scan.Updates, "Skipped");
                             });
-                            if (scan is { Error: null, Warning: null, ReofferedCount: > 0 } &&
-                                scan.ReofferedCount == scan.Updates.Length)
+                            if (scan is { Error: null, Warning: null, Updates.Length: > 0 } &&
+                                scan.Updates.All(p => p.PackageHeld || p.Reoffered))
                             {
                                 journal?.Change(name, h => h with { Phase = PlanPhase.Finished });
-                                Report("All pending revisions are held. R in update review to release.", result: scan,
+                                Report(row.Host.Ssh != null ? "All pending packages are held." :
+                                    "All pending revisions are held. R in update review to release.", result: scan,
                                     done: true, failed: true, readyFor: Readiness.Scan);
                                 return;
                             }
@@ -333,7 +378,9 @@ internal static partial class Dashboard
                             {
                                 run?.Progress?.Finish(row.Host, scan);
                                 journal?.Change(name, h => h with { Phase = PlanPhase.Finished });
-                                await CompleteInstall("Up to date. No restart needed.", scan);
+                                await CompleteInstall(scan is PackageScan { PartialRepositories: true }
+                                    ? "No updates from available repositories. " + PackageScan.RepositoryWarning
+                                    : "Up to date. No restart needed.", scan);
                                 return;
                             }
                             choice = selected;
@@ -352,12 +399,31 @@ internal static partial class Dashboard
                         async Task<ScanResult> InstallPass(PatchId[] ids, bool reconnect)
                         {
                             Guid? operation = reconnect ? state!.Operation : Guid.NewGuid();
+                            var route = choice.Route;
                             if (!reconnect)
                             {
                                 holds.CheckSelection(row.Host, ids);
+                                if (sshTrust != null && row.Host.Ssh != null &&
+                                    PackageProviders.Detect(row.Host.Linux?.Packages ?? "") is not DnfProvider)
+                                {
+                                    Report("APT | Checking proposed removals");
+                                    var names = await SshProvider.Preview(row.Host, options, route.Linux, ids, InstallProgress, token);
+                                    if (names.Length == 0)
+                                        route = route with { Linux = route.Linux with { AptAllowRemovals = false } };
+                                    else
+                                    {
+                                        foreach (string package in names) Report("APT | Would remove " + package);
+                                        Report($"APT | Review removal of {names.Length} package(s)");
+                                        if (!await sshTrust.ConfirmRemovals(row.Host.Label, names, route.Linux.AptAllowRemovals, token))
+                                            throw new InvalidOperationException("APT removals declined. No installation started.");
+                                        Report("APT | Approved listed removals for this pass only");
+                                        route = route.ApproveAptRemovals(names);
+                                    }
+                                    token.ThrowIfCancellationRequested();
+                                }
                                 var selected = ids.ToHashSet();
                                 journal?.Change(name, h => h with { Phase = PlanPhase.Installing, Operation = operation,
-                                    Pin = state?.Phase == PlanPhase.AwaitScan && !h.Local ? Identity.Known(name) : h.Pin,
+                                    Pin = state?.Phase == PlanPhase.AwaitScan && !h.Local && h.Ssh == null ? Identity.Known(name) : h.Pin,
                                     Role = row.Host.ReportedRole ?? h.Role,
                                     Before = null, Pass = null, Cycle = choice.Cycle, Completed = history.Snapshot(), Interactive = history.Interactive,
                                     Patches = choice.Patches.Where(p => selected.Contains(p.Identity!)).ToArray() });
@@ -368,8 +434,10 @@ internal static partial class Dashboard
                                     workPercent = JobProgress.Scale(workPercent, choice.Patches.Length, ids.Length, value);
                                 Report(message);
                             }
-                            var pass = await installer!.InstallAsync(row.Host, options, choice.Route, ids, choice.Restart,
+                            installOperation = operation;
+                            var pass = await installer!.InstallAsync(row.Host, options, route, ids, choice.Restart,
                                 InstallProgress, token, operation, reconnect, restore);
+                            if (pass is PackageScan linuxPass) pass = linuxPass.WithRoute(choice.Route);
                             unusedTicket = choice.Restart && !RestartFlow.NeedsRestart(pass, installation.AlwaysRestart)
                                 ? pass.RestartTicket : null;
                             if (pass.SuccessfulPass(ids))
@@ -384,7 +452,7 @@ internal static partial class Dashboard
                             }
                             if (choice.Restart && pass.Error == null && pass.Warning == null && !pass.OnlyManual)
                             {
-                                RestartFlow.RequirePass(pass, ids, choice.Route, row.Host.Local);
+                                RestartFlow.RequirePass(pass, ids, choice.Route, row.Host.Local, row.Host.Ssh != null);
                                 if (RestartFlow.NeedsRestart(pass, installation.AlwaysRestart))
                                     journal?.Change(name, h => h with { Phase = PlanPhase.Queued, QueuedAt = DateTimeOffset.UtcNow, Pass = pass with { Updates = [] },
                                         Role = row.Host.ReportedRole ?? h.Role });
@@ -473,7 +541,12 @@ internal static partial class Dashboard
                             { Phase = failedStep ? PlanPhase.Failed : PlanPhase.Finished, Pass = null, Before = null });
                     }
                     else result = await options.Module.ScanAsync(row.Host, options,
-                        (state, version) => Report(state, version), token);
+                        (state, version) => Report(state, version), token, sshTrust == null ? null : sshTrust.ConfirmAsync);
+                    if (row.Host.Ssh != null && result == null)
+                    {
+                        Report("SSH key declined. Host skipped.", done: true, readyFor: Readiness.Skipped);
+                        return;
+                    }
                     if (result == null) { Report("Inspection complete", done: true); return; }
                     if (action == TreeAction.Scan) result = holds.Apply(row.Host, result);
                     if (result.Error != null)
@@ -503,7 +576,8 @@ internal static partial class Dashboard
                     }
                     else if (installed != null)
                         Report($"Restart sequence stopped. {error} Rescan before retrying.", done: true, failed: true);
-                    else Report(action == TreeAction.Install ? $"{error} Verify before retrying." : $"Skipped: {error}",
+                    else Report(action == TreeAction.Install ? $"{error} Verify before retrying." :
+                        action == TreeAction.Uninstall ? $"Uninstall failed. {error}" : $"Skipped: {error}",
                         done: true, failed: true);
                 }
             }
@@ -648,8 +722,9 @@ internal static partial class Dashboard
             var tree = new ListViewport();
             bool detail = false;
             string? notice = logFailed ? "Unable to write the update log." : null;
-            Target[]? pendingDeployment = null;
-            string? deploymentPrompt = null;
+            Target[]? pendingAgents = null;
+            string? agentPrompt = null;
+            Dictionary<string, RdaRemoval>? pendingRemovals = null;
             bool recoveryPrompt = saved != null || recoveryError != null || pendingQueue != null, discard = false;
             var discovery = options.Module as IInventoryDiscovery;
             void Finished(Batch batch)
@@ -671,12 +746,19 @@ internal static partial class Dashboard
                     int ready = snapshot.Count(r => r.ReadyFor == Readiness.Scan && !r.Failed);
                     notice = $"Deployment finished. {ready}/{snapshot.Length} ready to scan. F3 for details.";
                 }
+                else if (action == TreeAction.Uninstall)
+                {
+                    int removed = snapshot.Count(r => r.ReadyFor == Readiness.Deploy && !r.Failed);
+                    notice = $"RDA uninstall finished. {removed}/{snapshot.Length} removed. F3 for details.";
+                }
                 else if (action == TreeAction.Scan)
                 {
                     int count = snapshot.Where(r => r.Result?.Error == null).Sum(r => r.Result?.Updates.Length ?? 0);
                     int heldCount = snapshot.Sum(r => r.Result?.ReofferedCount ?? 0);
                     int manual = snapshot.Sum(r => r.Result?.Updates.Count(p => p.ManualReason(options.Route) != null) ?? 0);
-                    notice = $"{count} updates found." + (manual > 0 ? $" {manual} MANUAL." : "") +
+                    int failed = snapshot.Count(r => r.Failed);
+                    notice = (failed == snapshot.Length ? "Scan failed." : $"{count} updates found.") +
+                        (failed > 0 ? $" {failed} issue(s). F3 for details." : "") + (manual > 0 ? $" {manual} MANUAL." : "") +
                         (heldCount > 0 ? $" {heldCount} held. Enter to review." : "");
                 }
                 else if (action == TreeAction.Install)
@@ -710,12 +792,12 @@ internal static partial class Dashboard
             string? Admission() => pendingQueue != null ? "Press F7 to review the saved queue first." : active.Any(b => b.RebootsController)
                 ? "Controller restart planned. Wait for this run to finish." : null;
 
-            void Submit(TreeAction kind, Target[] targets)
+            void Submit(TreeAction kind, Target[] targets, Dictionary<string, RdaRemoval>? removals = null)
             {
                 if (Admission() is { } error) { notice = error; return; }
                 var eligible = WorkPool.IdleTargets(targets, active.SelectMany(b => b.Published));
                 if (eligible.Length == 0) { notice = "Selected hosts are already busy or queued."; return; }
-                try { Launch(kind, eligible.Select(Row.Queued).ToArray()); }
+                try { Launch(kind, eligible.Select(Row.Queued).ToArray(), removals: removals); }
                 catch (Exception ex) { notice = "Cannot save queue. " + Clean(ex.Message); return; }
                 notice = targets.Length > eligible.Length ? $"Skipped {targets.Length - eligible.Length} busy or queued host(s)." : null;
             }
@@ -765,7 +847,8 @@ internal static partial class Dashboard
                 catch { foreach (var run in runs) run.Dispose(); throw; }
                 pendingQueue = null;
                 staged = draft;
-                var missing = targets.Where(t => !options.Targets.Contains(t)).ToArray();
+                var missing = targets.Where(t => !options.Targets.Any(existing =>
+                    existing.Name.Equals(t.Name, StringComparison.OrdinalIgnoreCase))).ToArray();
                 if (missing.Length > 0)
                 {
                     options.Targets.AddRange(missing);
@@ -973,7 +1056,7 @@ internal static partial class Dashboard
                         var editor = LiveQueue(out var toggleRestart, out var editJob);
                         stagedConfirmation = await editor.EditAsync(staged, options, review, picker, gate, toggleRestart,
                             SaveHold, SaveOrder, editJob, canInstall && saved == null && recoveryError == null &&
-                            Admission() == null && !active.Any(b => b.Installation?.Recovering == true), ct, queueMessage);
+                            Admission() == null && !active.Any(b => b.Installation?.Recovering == true), ct, queueMessage, sshTrust);
                         queueMessage = null;
                         if (stagedConfirmation?.Immediate == true) continue;
                         if (stagedConfirmation == null) queueOpen = false;
@@ -985,7 +1068,9 @@ internal static partial class Dashboard
                         else confirmation = stagedConfirmation.Plan.WithPolicies(options);
                         continue;
                     }
-                    bool showKeys = confirmation == null && pendingDeployment == null && !recoveryPrompt && updates?.PendingRelease == null;
+                    bool canPrompt = confirmation == null && pendingAgents == null && !recoveryPrompt && updates?.PendingRelease == null;
+                    var fingerprint = canPrompt ? sshTrust?.Current : null;
+                    bool showKeys = canPrompt && fingerprint == null;
                     bool shifted = showKeys && CommandBar.ShiftDown;
                     var bar = CommandBar.ForDashboard(review, selected, updates, status, action == TreeAction.Idle, canInstall,
                         Admission() == null && saved == null && recoveryError == null, snapshot, staged);
@@ -994,32 +1079,34 @@ internal static partial class Dashboard
                         if (confirmation != null) confirmation.Draw(options);
                         else if (updates != null) updates.Draw(options.Route, status);
                         else Draw(snapshot, selected, tree, detail, scroll, options, review, action, notice, status,
-                            confirming: pendingDeployment != null, installation: installation);
+                            confirming: pendingAgents != null, installation: installation);
                         if (showKeys) bar.Draw(shifted);
                     }
                     var size = (Console.WindowWidth, Console.WindowHeight);
                     Background();
-                    bool visible = true;
+                    bool visible = fingerprint?.Draw() ?? true;
                     if (updates?.PendingRelease is { } held)
                         visible = Prompt.Box("RELEASE UPDATE HOLD?",
                             $"{updates.HostLabel}\n{held.Kb}  {held.Title}\n{held.Identity?.Id:D} rev {held.Identity?.Revision}\nAllow retry. No installation starts now.",
                             "[Y] Release hold    [Esc] Cancel", true);
-                    if (pendingDeployment != null)
-                        visible = Prompt.Box("CONFIRM RDA DEPLOYMENT", deploymentPrompt + "\n" +
-                            string.Join(", ", pendingDeployment.Take(4).Select(t => t.Label)) +
-                            (pendingDeployment.Length > 4 ? $" and {pendingDeployment.Length - 4} more" : ""),
-                            "[Y] Deploy    [Esc] Cancel");
+                    if (pendingAgents != null)
+                        visible = Prompt.Box(pendingRemovals == null ? "CONFIRM RDA DEPLOYMENT" : "UNINSTALL RDA?", agentPrompt + "\n" +
+                            string.Join(", ", pendingAgents.Take(4).Select(t => t.Label)) +
+                            (pendingAgents.Length > 4 ? $" and {pendingAgents.Length - 4} more" : ""),
+                            pendingRemovals == null ? "[Y] Deploy    [Esc] Cancel" : "[Y] Uninstall    [Esc] Cancel", pendingRemovals != null);
                     if (recoveryPrompt && pendingQueue is { Queue: { } data } storedQueue)
                     {
                         int jobs = storedQueue.Plans.Sum(p => p.Hosts.Count(h => h.Phase != PlanPhase.Finished)) + data.Tasks.Length;
                         int reboot = storedQueue.Plans.Sum(p => p.Hosts.Count(h => h.Phase != PlanPhase.Finished && (h.Restart ?? p.Restart)));
                         int deploy = data.Tasks.Count(t => t.Action == TreeAction.Deploy);
+                        int uninstall = data.Tasks.Count(t => t.Action == TreeAction.Uninstall);
                         string summary = $"JOB {jobs}   HOLD {data.Hold?.Hosts.Length ?? 0}   JOB reboots allowed {reboot}   Deploy {deploy}\n" +
+                            (uninstall > 0 ? $"Includes {uninstall} RDA uninstall(s). Review before resuming.\n" : "") +
                             (discard ? "Remove all waiting JOB and HOLD entries? Named plans stay saved." :
                                 "Restore paused for review. F8 starts waiting jobs.") +
                             (recoveryError == null ? "" : "\n" + recoveryError);
                         visible = Prompt.Box(discard ? "DISCARD QUEUE?" : "RESTORE QUEUE?", summary,
-                            discard ? "[Y] Discard queue   [Esc] Keep" : "[R] Restore paused   [X] Discard   [Esc] Later", discard);
+                            discard ? "[Y] Discard queue   [Esc] Keep" : "[R] Restore paused   [X] Discard   [Esc] Later", discard || uninstall > 0);
                     }
                     else if (recoveryPrompt)
                     {
@@ -1041,6 +1128,7 @@ internal static partial class Dashboard
                     while (!Console.KeyAvailable && size == (Console.WindowWidth, Console.WindowHeight))
                     {
                         await Task.Delay(60, ct);
+                        if (canPrompt && fingerprint != sshTrust?.Current) break;
                         if (active.Count > 0)
                         {
                             lock (gate)
@@ -1054,7 +1142,7 @@ internal static partial class Dashboard
                         }
                         var now = DateTime.Now;
                         if (second != now.Second && updates == null && confirmation == null &&
-                            !recoveryPrompt && pendingDeployment == null)
+                            !recoveryPrompt && pendingAgents == null)
                         {
                             second = now.Second;
                             int column = Header(action, installation, status).Length;
@@ -1071,6 +1159,11 @@ internal static partial class Dashboard
                     if (Console.KeyAvailable)
                     {
                         var inputKey = Console.ReadKey(true);
+                        if (fingerprint is { } shown && inputKey.Key != ConsoleKey.F10)
+                        {
+                            sshTrust!.Handle(shown, inputKey, visible && size == (Console.WindowWidth, Console.WindowHeight));
+                            continue;
+                        }
                         if (updates?.PendingRelease != null)
                         {
                             if (inputKey.Key == ConsoleKey.Escape || visible && inputKey.Key == ConsoleKey.Y &&
@@ -1086,7 +1179,7 @@ internal static partial class Dashboard
                             continue;
                         }
                         PlanCommand planAction = PlanCommand.None;
-                        bool commandsAllowed = !recoveryPrompt && confirmation == null && pendingDeployment == null;
+                        bool commandsAllowed = !recoveryPrompt && confirmation == null && pendingAgents == null;
                         string? picked = null;
                         (HostFilter Kind, string? Pattern)? filter = null;
                         if (commandsAllowed && Options.SaveShortcut(inputKey))
@@ -1152,7 +1245,7 @@ internal static partial class Dashboard
                                     {
                                         Background();
                                         var selections = new SelectionStore(SelectionStore.PathFor(picker.Path));
-                                        notice = await selections.ShowAsync(item.Selection, review, Background, ct, parent);
+                                        notice = await selections.ShowAsync(item.Selection, review, Background, ct, parent, review.Entries.ElementAtOrDefault(selected));
                                         return notice != null;
                                     }
                                     if (item.Key == ConsoleKey.C && updates == null &&
@@ -1170,6 +1263,11 @@ internal static partial class Dashboard
                                 }
                             }
                             var command = await menu.ShowAsync(Background, ct, inputKey.Key == ConsoleKey.F2, OpenChild, ApplyState);
+                            if (menu.OpenLog is { } logHost)
+                            {
+                                await AgentLogView.Show(logHost, options.Port, ct);
+                                continue;
+                            }
                             if (menu.Selection != SelectionCommand.None || !ApplyState()) continue;
                             if (menu.Save)
                             {
@@ -1245,8 +1343,8 @@ internal static partial class Dashboard
                                         else recoveryPrompt = true;
                                         continue;
                                     }
-                                    if (updates == null && review.Count == 0) { Feedback("Mark at least one host or OU first."); continue; }
-                                    var addition = InstallPlan.QueueSelection(review, updates, options.Route, planAction.Exact(), shift);
+                                    var addition = InstallPlan.QueueSelection(review, updates, options.Route, planAction.Exact(), shift,
+                                        review.Entries.ElementAtOrDefault(selected));
                                     if (addition == null || addition.Choices.Count == 0)
                                     {
                                         Feedback(addition?.Skipped.FirstOrDefault().Reason ?? "Select an available update first.");
@@ -1424,9 +1522,10 @@ internal static partial class Dashboard
                             if (confirmation.Closed) { confirmation = null; stagedConfirmation = null; }
                             continue;
                         }
-                        bool singleHost = updates != null;
+                        var reviewedHost = updates?.Host;
+                        bool singleHost = reviewedHost != null;
                         if (updates != null && key is ConsoleKey.S or ConsoleKey.A or ConsoleKey.P
-                            or ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.D or ConsoleKey.D1 or ConsoleKey.D2)
+                            or ConsoleKey.F4 or ConsoleKey.U or ConsoleKey.D or ConsoleKey.D1 or ConsoleKey.D2)
                             updates = null;
                         if (updates != null)
                         {
@@ -1440,12 +1539,19 @@ internal static partial class Dashboard
                             continue;
                         }
                         notice = null;
-                        if (pendingDeployment != null)
+                        if (pendingAgents != null)
                         {
-                            var confirmed = pendingDeployment;
-                            pendingDeployment = null;
-                            if (key != ConsoleKey.Y || !visible) { notice = "Deployment cancelled."; continue; }
-                            Submit(TreeAction.Deploy, confirmed);
+                            var confirmed = pendingAgents;
+                            var removals = pendingRemovals;
+                            pendingAgents = null;
+                            pendingRemovals = null;
+                            if (key != ConsoleKey.Y || !visible || size != (Console.WindowWidth, Console.WindowHeight) ||
+                                (inputKey.Modifiers & (ConsoleModifiers.Alt | ConsoleModifiers.Control)) != 0)
+                            {
+                                notice = removals == null ? "Deployment cancelled." : "Uninstall cancelled.";
+                                continue;
+                            }
+                            Submit(removals == null ? TreeAction.Deploy : TreeAction.Uninstall, confirmed, removals);
                             continue;
                         }
                         if (key == ConsoleKey.Escape)
@@ -1524,6 +1630,30 @@ internal static partial class Dashboard
                             continue;
                         }
                         var current = review.Entries[selected];
+                        if (key == ConsoleKey.Enter && !current.IsGroup && review.Status(current.Members[0]) is { Done: true, Result: not null } scanned)
+                        {
+                            updates = new UpdateReview(scanned);
+                            continue;
+                        }
+                        bool sshSettings = false;
+                        if (key is ConsoleKey.F4 or ConsoleKey.Enter && !current.IsGroup && current.Members[0] is { Ssh: not null } sshHost)
+                        {
+                            if (action != TreeAction.Idle) { notice = "Finish active jobs before managing SSH keys."; continue; }
+                            try
+                            {
+                                key = await SshMenu.Manage(sshHost, Background, ct, options);
+                                if (key == ConsoleKey.A) Submit(TreeAction.Assess, [sshHost]);
+                                if (key == ConsoleKey.Delete)
+                                {
+                                    review.Update(new Row(sshHost));
+                                    notice = "Host trust updated. Assess and verify the host again.";
+                                }
+                                if (key is not (ConsoleKey.C or ConsoleKey.E)) continue;
+                                sshSettings = key == ConsoleKey.E;
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            { notice = "SSH. " + Clean(ex.Message); continue; }
+                        }
                         if (key == ConsoleKey.C && CustomHostEditor.CredentialNotice(current) is { } explanation)
                         {
                             notice = explanation;
@@ -1531,7 +1661,7 @@ internal static partial class Dashboard
                         }
                         detail = false;
                         scroll = 0;
-                        if (key is ConsoleKey.Insert or ConsoleKey.Delete or ConsoleKey.C)
+                        if (sshSettings || key is ConsoleKey.Insert or ConsoleKey.Delete or ConsoleKey.C)
                         {
                             if (action == TreeAction.Idle) CheckRecovery();
                             if (CustomHostEditor.Blocked(options, action != TreeAction.Idle, pendingQueue != null ||
@@ -1559,18 +1689,13 @@ internal static partial class Dashboard
                             { notice = "Custom host. " + Clean(ex.Message); }
                             continue;
                         }
-                        if (key == ConsoleKey.Enter && !current.IsGroup && review.Status(current.Members[0]) is { Done: true, Result: not null } scanned)
-                        {
-                            updates = new UpdateReview(scanned);
-                            continue;
-                        }
                         if (review.ApplySelectionKey(key))
                         {
                             if (review.Count == 0) notice = review.HiddenMarks == 0 ? "Selection cleared." :
                                 $"Matching marks cleared. {review.HiddenMarks} hidden marks kept.";
                             continue;
                         }
-                        if (action != TreeAction.Idle && (key is ConsoleKey.D or ConsoleKey.F4 or ConsoleKey.X or ConsoleKey.J ||
+                        if (action != TreeAction.Idle && (key is ConsoleKey.D or ConsoleKey.F4 or ConsoleKey.J ||
                             key == ConsoleKey.Enter && !current.IsGroup))
                         {
                             notice = "Wait for active work before changing inventory, managing an agent or opening recovery.";
@@ -1580,8 +1705,8 @@ internal static partial class Dashboard
                         {
                             if (Admission() is { } reason) notice = reason;
                             else if (!canInstall) notice = "Installation unavailable.";
-                            else if (review.Count == 0) notice = "Mark computers or OUs with Space first.";
-                            else confirmation = InstallPlan.MarkedHosts(review, true, pendingOnly: true)
+                            else if (review.Count == 0 && current.IsGroup) notice = "Highlight a computer or mark an OU with Space.";
+                            else confirmation = InstallPlan.MarkedHosts(review, true, pendingOnly: true, focus: current)
                                 .WithPolicies(options);
                             continue;
                         }
@@ -1592,22 +1717,47 @@ internal static partial class Dashboard
                             if (!recoveryPrompt) notice = options.StateFile == null ? "Recovery disabled. Change in F9 Options." : "No unfinished plan.";
                             continue;
                         }
+                        if (key == ConsoleKey.U && options.Module is IAgentRemoval)
+                        {
+                            if (action == TreeAction.Idle) CheckRecovery();
+                            if (Admission() is { } problem) { notice = problem; continue; }
+                            Target[] scope = reviewedHost == null ? review.ScanTargets(current) : [reviewedHost];
+                            var candidates = RdaRemoval.Candidates(scope, staged, snapshot,
+                                saved != null || recoveryError != null || active.Any(b => b.Installation?.Recovering == true), out var reason);
+                            if (reason != null) { notice = reason; continue; }
+                            var removals = new Dictionary<string, RdaRemoval>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var target in candidates)
+                            {
+                                try { removals.Add(target.Name, RdaRemoval.Capture(target)); }
+                                catch (Exception ex) when (ex is not OperationCanceledException)
+                                { reason ??= $"{target.Name}: {Clean(ex.Message)}"; }
+                            }
+                            if (removals.Count == 0) { notice = reason; continue; }
+                            pendingRemovals = removals;
+                            pendingAgents = candidates.Where(t => removals.ContainsKey(t.Name)).ToArray();
+                            int excluded = scope.Length - removals.Count;
+                            int linux = pendingAgents.Count(t => t.Ssh != null);
+                            agentPrompt = $"Uninstall on {removals.Count} host(s)? SSH {linux}, Windows {removals.Count - linux}, excluded {excluded}.\n" +
+                                "Remove services, settings, certificates, logs, managed firewall rules and RDA pairings. Keep hosts and credentials." +
+                                (removals.Count == 1 && removals.Values.Single().Agent is { } pin ? "\nRDA SHA-256   " + pin : "");
+                            continue;
+                        }
                         if (key == ConsoleKey.P && deployment != null)
                         {
                             if (Admission() is { } error) { notice = error; continue; }
                             var targets = WorkPool.IdleTargets(singleHost ? current.Members.Where(Remote.CanDeploy)
-                                : review.DeploymentTargets(), snapshot);
+                                : review.DeploymentTargets(current), snapshot);
                             if (targets.Length == 0)
                             {
-                                notice = "Mark idle remote computers with Space before deploying.";
+                                notice = "Mark idle hosts. For first Linux deployment, assess SSH with root access on x64 glibc and systemd.";
                                 continue;
                             }
-                            pendingDeployment = targets;
-                            int excluded = singleHost ? 0 : review.Count - targets.Length;
+                            pendingAgents = targets;
+                            int excluded = singleHost ? 0 : review.ScanTargets(current).Length - targets.Length;
                             string verb = options.NoUpgrade ? "Deploy" : "Deploy or upgrade";
                             string skipped = excluded == 0 ? "" : $" {excluded} excluded.";
                             string hosts = targets.Length == 1 ? "host" : "hosts";
-                            deploymentPrompt = $"{verb} RDA on {targets.Length} remote {hosts}?{skipped} No scan.";
+                            agentPrompt = $"{verb} RDA on {targets.Length} remote {hosts}?{skipped} No scan.";
                             continue;
                         }
                         if (key is ConsoleKey.D1 or ConsoleKey.NumPad1 or ConsoleKey.D2 or ConsoleKey.NumPad2)
@@ -1628,19 +1778,14 @@ internal static partial class Dashboard
                         }
                         if (key == ConsoleKey.Spacebar) selected = review.Toggle(selected);
                         var focus = review.Entries[selected];
-                        if (key == ConsoleKey.X && !focus.IsGroup && focus.Members[0].AgentOnly)
-                        {
-                            notice = Remote.ManualService;
-                            continue;
-                        }
-                        if (key is ConsoleKey.F4 or ConsoleKey.X && (focus.IsGroup || focus.Members[0].Local || focus.Members[0].SkipReason != null))
+                        if (key == ConsoleKey.F4 && (focus.IsGroup || focus.Members[0].Local || focus.Members[0].SkipReason != null))
                         {
                             notice = "Highlight one eligible remote computer first.";
                             continue;
                         }
-                        if ((key is ConsoleKey.Enter or ConsoleKey.F4 or ConsoleKey.X) && !focus.IsGroup && !focus.Members[0].Local && focus.Members[0].SkipReason == null)
+                        if (key is ConsoleKey.Enter or ConsoleKey.F4 && !focus.IsGroup && !focus.Members[0].Local && focus.Members[0].SkipReason == null)
                         {
-                            var outcome = await options.Module.ShowHostAsync(focus.Members[0], options, ct, key == ConsoleKey.X, PairingChanged);
+                            var outcome = await options.Module.ShowHostAsync(focus.Members[0], options, ct, false, PairingChanged);
                             if (outcome != null)
                             {
                                 review.Update(focus.Members[0], outcome);
@@ -1649,7 +1794,7 @@ internal static partial class Dashboard
                         }
                         if (key is ConsoleKey.S or ConsoleKey.A)
                         {
-                            var targets = singleHost ? focus.Members : review.ScanTargets();
+                            var targets = singleHost ? focus.Members : review.ScanTargets(focus);
                             if (targets.Length == 0)
                             {
                                 notice = "Select at least one host with Space, or + for all.";

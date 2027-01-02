@@ -22,7 +22,8 @@ workers run. The same actions are available under **F9 → Plans**.
 **F2** and **F9 → Plans** offer two ways to fill either queue, each with
 or without reboot permission. The shortcuts use these defaults.
 
-* In the **tree**, mark hosts or OUs. Each host gets a fresh scan when its
+* In the **tree**, highlight one computer or mark hosts or OUs. Visible marks
+  take priority over the highlighted computer. Each host gets a fresh scan when its
   turn arrives and installs eligible offers under the confirmed policy.
 * In **update review**, mark updates on one host. With no marks, the
   highlighted revision is used. WU-FU resolves these exact revisions against
@@ -55,7 +56,10 @@ The footer shows the marked count and direction. While package marks exist,
 **Tab** and **Delete** act on all marked updates, even if the cursor has
 advanced to a host. **Esc** clears the marks. Package marks last only for
 the current editor session. HOLD host marks for saving and starting plans
-are independent. Marking updates does not pause workers.
+are independent. When no HOLD host is marked, highlight a HOLD row to save it
+with **S** or start it with **F2**. A highlighted package includes only that
+revision. **Start all HOLD hosts** remains an explicit separate command.
+Marking updates does not pause workers.
 
 | Editor key | Action |
 |---|---|
@@ -210,15 +214,17 @@ Moving an installation between JOB and HOLD updates both sections in one write.
 You can still use **S** to keep a separate, reusable named plan.
 
 On the next interactive launch, **Restore queue?** takes precedence over a
-startup scan or assessment. Review the JOB, HOLD, deployment and reboot counts.
+startup scan or assessment. Review the JOB, HOLD, deployment, uninstall and reboot counts.
 
 * **R** opens **F7** paused, even if workers were running when you exited.
   Check the restored jobs and press **F8** to dispatch them. HOLD stays parked.
 * **Esc** keeps the saved queue for later. Press **F7** to return to the prompt.
 * **X**, then **Y**, discards the waiting queue. Named plans are kept.
 
-Waiting assessments, scans and deployments are saved until picked up by a
-worker. Once started, these actions must be checked and retried manually.
+Waiting assessments, scans, deployments and RDA uninstalls are saved until
+picked up by a worker. Restoring an uninstall checks the endpoint, credential
+reference and saved trust information before it can run. Once started, these
+actions must be checked and retried manually.
 An install or reboot that might already have reached a computer goes through
 interrupted-plan review first, including the remaining steps in that run.
 Other waiting runs and HOLD entries stay saved. A completed install waiting

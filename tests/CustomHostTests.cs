@@ -26,7 +26,7 @@ internal static class CustomHostTests
             var context = CommandContext.DashboardView(options, one, 1, null, hold, default, [], null, false, null, null, path);
             var actions = new CommanderMenu(options, MenuView.Tree, context: context).Available().Select(i => i.Key).ToHashSet();
             check(actions.IsSupersetOf([ConsoleKey.A, ConsoleKey.Insert, ConsoleKey.C, ConsoleKey.Delete]) &&
-                !actions.Overlaps([ConsoleKey.P, ConsoleKey.X]), "custom host F2 edits stay separate from RDA service operations");
+                !actions.Overlaps([ConsoleKey.P, ConsoleKey.U]), "custom host F2 edits stay separate from RDA service operations");
             check(CustomHostEditor.CredentialNotice(one.Entries[1])?.Contains("RDA certificates") == true &&
                 CustomHostEditor.CredentialNotice(one.Entries[0]) == null,
                 "Assign credential explains certificate pairing only on the agent-only host row");

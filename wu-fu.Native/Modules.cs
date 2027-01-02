@@ -16,8 +16,9 @@ internal static class Modules
     };
 }
 
-internal enum Readiness { Deploy, Scan, Pair, Upgrade, Issue }
+internal enum Readiness { Deploy, Scan, Pair, Upgrade, Issue, Assessed, Skipped }
 internal sealed record Assessment(Readiness ReadyFor, string Message, string? Version = null, DcAssessment? Check = null);
+internal delegate Task<bool> ConfirmHostKey(string name, string endpoint, SshPin pin, CancellationToken ct);
 
 internal interface IUpdateModule
 {
@@ -26,8 +27,10 @@ internal interface IUpdateModule
     string Describe(Target host);
     Task LoadInventoryAsync(Options options, IReadOnlyList<InventorySection> sections,
         string[] requested, bool local, CancellationToken ct);
-    Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct);
-    Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct);
+    Task<Assessment> AssessAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+        ConfirmHostKey? confirmKey = null);
+    Task<ScanResult?> ScanAsync(Target host, Options options, Action<string, string?> report, CancellationToken ct,
+        ConfirmHostKey? confirmKey = null);
     Task<Assessment?> ShowHostAsync(Target host, Options options, CancellationToken ct, bool remove = false,
         Action<Target, Assessment>? pairingChanged = null);
 }

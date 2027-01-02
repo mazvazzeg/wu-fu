@@ -8,14 +8,15 @@ internal static partial class Dashboard
         (item.Reoffered ? "REOFFERED | " : "") + item.Title;
 
     private static string Settings(Options o) =>
-        $"{o.Module.DisplayName}  Parallel {o.Parallel}  {o.Module.Settings(o)}  Start {o.DefaultAction}";
+        $"{(o.Targets.Any(t => t.Ssh != null) ? "Windows / SSH" : o.Module.DisplayName)}  Parallel {o.Parallel}  {o.Module.Settings(o)}  Start {o.DefaultAction}";
 
     private static string Source(Options o) => Clean(o.ConfigPath ?? "Built-in defaults");
 
     private static string Membership(Target host)
     {
         var labels = host.Groups.AsEnumerable();
-        if (host.Custom) labels = labels.Prepend(host.AgentOnly ? "Custom hosts (agent only)" : "Custom hosts");
+        if (host.Custom) labels = labels.Prepend(host.Ssh != null ? $"Custom hosts (SSH port {host.Ssh.Port})" :
+            host.AgentOnly ? "Custom hosts (agent only)" : "Custom hosts");
         if (host.GroupPath != null) labels = labels.Append(string.Join(" / ", host.GroupPath));
         return Clean(string.Join(", ", labels.DefaultIfEmpty("Command line")));
     }
@@ -23,6 +24,8 @@ internal static partial class Dashboard
     internal static string HostDetails(Target host, Row? row)
     {
         string state = row?.State ?? host.SkipReason ?? "Not assessed";
+        if (host.Ssh != null) return $"{host.VersionDetails()} | {state}" +
+            string.Concat((row?.Host ?? host).RepositoryIssues.Select(issue => " | " + Clean(issue)));
         if (row?.Cycle is { } cycle) state = cycle.Label + " | " + state;
         string role = host.Health is { } health && state.Contains(Clean(health.Details))
             ? host.RoleName + (host.Baseline is { } check ? " | " + check.Details : "") : host.RoleDetails;
@@ -43,6 +46,7 @@ internal static partial class Dashboard
         (host.SkipReason == null ? "" : $"  [Skipped: {host.SkipReason}]");
 
     internal static string ScanSummary(ScanResult result, UpdateRoute? policy = null) =>
+        result is PackageScan packages ? packages.Summary :
         result is { RestartScheduled: true, Remaining: { } remaining }
             ? $"Restart scheduled. Sign back in within 24h to resume {remaining.Length} update(s)." :
         (result.RestartVerified ? "Restarted. " : result.RestartScheduled ? "Restart scheduled. " :
@@ -63,7 +67,7 @@ internal static partial class Dashboard
         {
             string label = row.ReadyFor switch
             {
-                Readiness.Deploy => "Deploy", Readiness.Upgrade => "Upgrade", Readiness.Pair => "Pair",
+                Readiness.Deploy => "Deploy", Readiness.Upgrade => "RDA upgrade required", Readiness.Pair => "Pair",
                 Readiness.Scan => "Ready", _ => "Issue"
             };
             var color = row.Failed || check.Health is { Ready: false } ? ConsoleColor.Red :
@@ -88,16 +92,23 @@ internal static partial class Dashboard
             if (row.CleanupWarning) alert += " | RDA uninstall failed";
             else if (row.ReadyFor == Readiness.Deploy) summary += " | RDA removed";
             return (summary + (row.Failed ? " (partial)" : "") + alert,
-                row.Failed || result.RebootRequired || alert != "" || summary.Contains("MANUAL") || summary.Contains("INTERACTIVE")
+                row.Failed || result.RebootRequired || result is PackageScan { PartialRepositories: true } or
+                    PackageScan { KeptBack.Count: > 0 } or PackageScan { KeptUnknown: true } ||
+                alert != "" || summary.Contains("MANUAL") || summary.Contains("INTERACTIVE")
                     ? ConsoleColor.Yellow : ConsoleColor.Green);
         }
         if (row.Failed) return ("Failed: " + row.State.Replace("Skipped: ", ""), ConsoleColor.Red);
         return row.ReadyFor switch
         {
+            Readiness.Scan when host.Ssh != null => (row.State, ConsoleColor.Green),
             Readiness.Scan => ("Ready to scan", ConsoleColor.Green),
+            Readiness.Assessed => (row.State, ConsoleColor.Green),
+            Readiness.Skipped => (row.State, ConsoleColor.DarkYellow),
             Readiness.Deploy => ("Ready to deploy", ConsoleColor.Cyan),
             Readiness.Pair => (row.Host.AgentOnly ? "Enroll first (F4, E)" : "Pair required", ConsoleColor.Yellow),
-            Readiness.Upgrade => (row.State.Contains(Remote.ManualUpgrade, StringComparison.Ordinal) ? "Upgrade locally" : "Upgrade required", ConsoleColor.Yellow),
+            Readiness.Upgrade when row.State.Contains(LinuxClient.Redeploy, StringComparison.Ordinal) =>
+                ("RDA redeploy: U then P", ConsoleColor.Yellow),
+            Readiness.Upgrade => (row.State.Contains(Remote.ManualUpgrade, StringComparison.Ordinal) ? "Upgrade RDA locally" : "RDA upgrade required", ConsoleColor.Yellow),
             _ => (row.State, ConsoleColor.Gray)
         };
     }
@@ -106,8 +117,9 @@ internal static partial class Dashboard
     {
         string title = queue.Paused && queue.Workers == 0 && queue.Restarting == 0 ? "UPDATES" : action switch
         {
-            TreeAction.Assess => "DEPLOYMENT ASSESSMENT",
+            TreeAction.Assess => "HOST ASSESSMENT",
             TreeAction.Deploy => "AGENT DEPLOYMENT",
+            TreeAction.Uninstall => "RDA UNINSTALL",
             TreeAction.Install when installation?.PendingOnly == true => "RESTARTING",
             TreeAction.Install when installation?.Restart == true => "INSTALL + RESTART",
             TreeAction.Install => "INSTALLING UPDATES",
@@ -153,13 +165,14 @@ internal static partial class Dashboard
         string backlog = queue.Waiting == 0 || queue.Saved ? "" : $"  WAIT {queue.Waiting}";
         string reboot = queue.Restarting == 0 ? "" : $"  Rebooting {queue.Restarting}";
         string summaryLine = $" {estimate}{progress}{backlog}{reboot} | {scope}";
-        string source = $" | Source: {options.Route.Source}";
+        bool sshOnly = options.Targets.Count > 0 && options.Targets.All(t => t.Ssh != null);
+        string source = sshOnly ? " | Source: host repositories" : $" | Source: {options.Route.Source}";
         Line(summaryLine + (summaryLine.Length + source.Length <= w || installation?.Restart != true ? source : ""), ConsoleColor.Yellow);
         if (review.HasResults)
             Line($" Ready to deploy {total.Deploy}  Ready to scan {total.Scan}  Pair {total.Pair}  Upgrade {total.Upgrade}  Issues {total.Issues}", ConsoleColor.Cyan);
         else Line($" Config  {Source(options)}");
         var settings = Settings(options);
-        string proxy = $" Proxy: {options.Route.Proxy ?? "system"}  ";
+        string proxy = sshOnly ? " " : $" Proxy: {options.Route.Proxy ?? "system"}  ";
         if (settings.Length + proxy.Length > w)
             settings = $"Parallel {options.Parallel}  {options.Module.Settings(options)}  Start {options.DefaultAction}";
         if (sequence != null)
@@ -237,15 +250,15 @@ internal static partial class Dashboard
         Line(Prompt.Rule(w), ConsoleColor.DarkCyan);
         var context = focus == null ? "No matches" : focus.IsGroup ? $"Group   {Clean(focus.Label)}" :
             $"Host   {focus.Members[0].Label}{(focus.Members[0].IsDc ? "   AD DC" : "")}";
-        string hint = review.Filter != HostFilter.All ? "Only matching marks are used. Esc clears filter." :
+        string hint = review.Filter != HostFilter.All ? "Use visible marks or the highlighted computer. Esc clears filter." :
             queue.Saved ? "Restore saved queue before starting work." :
             queue.Paused ? "Dispatch paused. Active jobs can finish." :
-            review.Count == 0 ? "Mark hosts or groups to begin." : "Tree jobs start with a fresh scan.";
+            review.Count == 0 ? "Actions use the highlighted computer. Space marks hosts or groups." : "Tree jobs start with a fresh scan.";
         var message = context.Length + hint.Length + 6 <= w ? context + "   |   " + hint : hint;
         Line(" " + (notice ?? (detail ? "Host details   Tree actions use matching marked hosts." : message)),
             notice != null ? ConsoleColor.Yellow : ConsoleColor.Cyan);
         Line(detail ? " Arrows Scroll   Home/End First/last line    Esc Close details" :
             SelectionKeys.Hint(w, "Open", tree: true), ConsoleColor.White);
-        if (confirming || busy) Line(confirming ? " Confirm deployment" : " Esc Cancel   F10 Quit", ConsoleColor.White, true);
+        if (confirming || busy) Line(confirming ? " Confirm RDA action" : " Esc Cancel   F10 Quit", ConsoleColor.White, true);
     }
 }

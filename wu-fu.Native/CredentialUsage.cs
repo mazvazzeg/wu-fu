@@ -40,8 +40,9 @@ internal sealed class CredentialUsage
             if (active != null) AddSettings(active);
             try
             {
-                // Include explicitly configured hosts even outside --host or group filters.
-                AddSettings(Options.ReadConfiguration(Path));
+                // Include hosts outside the current filter, but an unsaved edit or
+                // deletion replaces the whole on-disk host definition immediately.
+                AddSettings(Options.ReadConfiguration(Path), active?.EditedHosts);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
                 or FormatException or OverflowException or NotSupportedException)
@@ -71,14 +72,15 @@ internal sealed class CredentialUsage
             return usage;
         }
 
-        private void AddSettings(Options options)
+        private void AddSettings(Options options, ISet<string>? replacedHosts = null)
         {
             if (options.DirectoryCredential != null) For(options.DirectoryCredential).DefaultAd = true;
             if (options.Mail.Credential.Length > 0) For(options.Mail.Credential).Smtp = true;
             foreach (var section in options.Sections)
             {
                 if (section.Kind is not ("domain" or "host")) continue;
-                var references = section.Fields.Where(f => f.Key == "credential").Select(f => f.Value);
+                if (section.Kind == "host" && replacedHosts?.Contains(section.Name) == true) continue;
+                var references = section.Fields.Where(f => f.Key is "credential" or "key_passphrase_credential" or "elevation_credential").Select(f => f.Value);
                 if (section.Kind == "domain")
                 {
                     foreach (var name in references.DefaultIfEmpty(options.DirectoryCredential))

@@ -12,6 +12,19 @@ internal sealed class CommandContext
     internal bool SavedQueue { get; private init; }
     internal string Scope { get; private init; } = "";
     internal string? FocusedHost { get; private init; }
+    internal string? UninstallLabel { get; private set; }
+
+    private void OfferLog(Target host)
+    {
+        if (host.Local || host.SkipReason != null) return;
+        try
+        {
+            if (host.Ssh == null ? Identity.Known(host.Name) == null : !host.LinuxEnrolled) return;
+            Selection.Add(new("View RDA log...   " + host.Name, 0, Shortcut: "", LogHost: host));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        { /* Unreadable pairing. Do not offer a connection. */ }
+    }
 
     internal string? Reason(MenuItem item) => item.Plan != PlanCommand.None
         ? plans.GetValueOrDefault(item.Plan) ?? (item.Shift && noReboot.Contains(item.Plan)
@@ -21,6 +34,7 @@ internal sealed class CommandContext
     internal static CommandContext Host(Target host)
     {
         var context = new CommandContext { Scope = host.Label };
+        context.OfferLog(host);
         try
         {
             if (host.Local || Identity.Known(host.Name) == null)
@@ -32,7 +46,7 @@ internal sealed class CommandContext
         catch (Exception ex) { context.keys[(ConsoleKey.Delete, false)] = ex.Message; }
         if (host.CredentialTarget == null) context.keys[(ConsoleKey.K, false)] = "Set credential=NAME for this host first.";
         if (host.AgentOnly)
-            foreach (var key in new[] { ConsoleKey.X, ConsoleKey.R, ConsoleKey.K })
+            foreach (var key in new[] { ConsoleKey.U, ConsoleKey.R, ConsoleKey.K })
                 context.keys[(key, false)] = Remote.ManualService;
         return context;
     }
@@ -46,7 +60,7 @@ internal sealed class CommandContext
         bool group = updates == null && focus?.IsGroup != false;
         var context = new CommandContext {
             Paused = status.Paused, SavedQueue = status.Saved,
-            Scope = updates?.HostLabel ?? $"Hosts   {review.Count} marked",
+            Scope = updates?.HostLabel ?? (review.Count == 0 && !group ? $"Host   {host?.Label}" : $"Hosts   {review.Count} marked"),
             FocusedHost = updates == null && !group ? host?.Label : null
         };
         void Block(ConsoleKey key, string? reason, bool shift = false)
@@ -58,6 +72,7 @@ internal sealed class CommandContext
             if (reason != null) context.plans.TryAdd(command, reason);
         }
 
+        if (!group && host != null) context.OfferLog(host);
         if (updates == null)
         {
             foreach (var edit in new[] { ConsoleKey.Insert, ConsoleKey.Delete, ConsoleKey.C })
@@ -66,7 +81,7 @@ internal sealed class CommandContext
             if (focus != null && group) context.Selection.Add(new(focus.Collapsed ? "Expand group" : "Collapse group", ConsoleKey.Enter));
             else if (host != null && review.Status(host) is { Done: true, Result: not null })
                 context.Selection.Add(new("Review updates", ConsoleKey.Enter));
-            if (review.Count > 0)
+            if (review.Count > 0 || !group)
                 context.Selection.Add(new("Save selection...", 0, Shortcut: "", Selection: SelectionCommand.Save));
             if (File.Exists(SelectionStore.PathFor(libraryPath)))
                 context.Selection.Add(new("Load selection...", 0, Shortcut: "", Selection: SelectionCommand.Load));
@@ -81,21 +96,25 @@ internal sealed class CommandContext
             Block(ConsoleKey.D, "Discovery is unavailable for this inventory.");
         if (updates != null && !updates.HasUpdates) Block(ConsoleKey.F3, "No highlighted update.");
         if (group) Block(ConsoleKey.F3, "Highlight a computer to see its details.");
-        if (host?.AgentOnly == true) Block(ConsoleKey.X, Remote.ManualService);
         if (group || host == null || host.Local || host.SkipReason != null)
-            foreach (var key in new[] { ConsoleKey.F4, ConsoleKey.X }) Block(key, "Highlight one eligible remote computer.");
+            Block(ConsoleKey.F4, "Highlight one eligible remote computer.");
         var ready = review.Summary();
         if (ready.Deploy + ready.Upgrade == 0) Block(ConsoleKey.D1, "No assessed hosts need deployment or upgrade.");
         if (ready.Scan == 0) Block(ConsoleKey.D2, "No assessed hosts are ready to scan.");
 
-        Target[] markedHosts = updates == null ? review.ScanTargets() : [updates.Host];
+        Target[] markedHosts = updates == null ? review.ScanTargets(focus) : [updates.Host];
+        var removals = RdaRemoval.Candidates(markedHosts, hold, rows,
+            status.Saved || recovering || recovery != null || recoveryError != null, out var removalReason);
+        Block(ConsoleKey.U, admission ?? removalReason ?? (options.Module is IAgentRemoval ? null : "Uninstall unavailable."));
+        context.UninstallLabel = removals.Length == 1 ? $"Uninstall RDA...   {removals[0].Label}" :
+            $"Uninstall RDA...   {removals.Length} hosts";
         var idle = WorkPool.IdleTargets(markedHosts.Where(t => t.SkipReason == null), rows);
         string? scope = markedHosts.Length == 0 ? "Mark a host or group with Space first." :
             idle.Length == 0 ? "Choose an eligible host that is not busy or queued." : null;
         Block(ConsoleKey.A, admission ?? scope);
         Block(ConsoleKey.S, admission ?? scope);
         Block(ConsoleKey.P, admission ?? scope ?? (options.Module is not IAgentDeployment ? "Deployment unavailable." :
-            !idle.Any(Remote.CanDeploy) ? "Select a domain computer or a paired agent." : null));
+            !idle.Any(Remote.CanDeploy) ? "Select a domain host, paired RDA or assessed Linux host with root and systemd." : null));
 
         if (status.Saved)
         {
@@ -119,8 +138,8 @@ internal sealed class CommandContext
         catch (Exception ex) { Plan(PlanCommand.Load, Dashboard.Clean(ex.Message)); }
 
         var selectedUpdates = updates?.SelectionForQueue(highlighted: true);
-        var install = updates == null ? InstallPlan.MarkedHosts(review, false) : selectedUpdates;
-        var reboot = updates?.RebootPlan() ?? InstallPlan.MarkedHosts(review, true, pendingOnly: true);
+        var install = updates == null ? InstallPlan.MarkedHosts(review, false, focus: focus) : selectedUpdates;
+        var reboot = updates?.RebootPlan() ?? InstallPlan.MarkedHosts(review, true, pendingOnly: true, focus: focus);
         string? unavailable = options.Module is not IUpdateInstaller ? "Installation unavailable." : scope;
         string? blocked = admission ?? unavailable ?? (recovering || recovery != null || recoveryError != null
             ? "Resolve interrupted work before starting another installation." : null);

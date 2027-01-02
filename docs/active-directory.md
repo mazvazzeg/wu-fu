@@ -197,8 +197,8 @@ is **2,560 bytes** including headers and line endings. Larger keys are rejected.
 
 The importer checks the file format and accepts a single OpenSSH private key
 or a PEM key in EC, RSA or PKCS#8 format. Encrypted OpenSSH and encrypted
-PKCS#8 files keep their encryption. WU-FU does not verify or store a passphrase.
-SSH entries are for storage only. SSH connections are planned for a later build.
+PKCS#8 files keep their encryption. For [Linux assessment over SSH](ssh.md),
+use a separate SSH password reference for the passphrase.
 
 A reference shared by domains and hosts is checked once per interactive
 startup. The prompt appears only for missing entries. If a password changes,
@@ -288,7 +288,7 @@ Pairing, skipped and failed states remain separate.
 
 **P** deploys without a scan, even with `deploy_missing=no`. You can mark
 individual computers or a whole OU without assessing first. With no marks,
-**P** does nothing. Local and ineligible targets are excluded. Review the
+**P** targets the highlighted computer. Local and ineligible targets are excluded. Review the
 count and confirm with **Y**, or cancel with **Esc**. The confirmed list is
 fixed while work runs under the configured parallel limit. The tree shows
 progress and the resulting readiness. Select a host and press **F3** for details.
@@ -328,11 +328,25 @@ and `192.0.2.10` with the **controller's source IPv4 address as seen by the targ
 .\wu-fu-rda.exe --install --controller-pin "CONTROLLER_SHA256" --controller-ip 192.0.2.10
 ```
 
-On a trusted workgroup network using the **Private** firewall profile,
-append `--firewall-profile private` when installing. The default is **Domain**.
-Each rule allows only the configured controller IPv4 address, RDA program and
-TCP port on the chosen profile. An existing Domain-only rule will not match a
-Private network. Check its profile on the target before testing the connection.
+By default, the manual installer uses the current firewall profile of the
+network adapter Windows would use to reach `--controller-ip`. This works with
+multiple adapters, including a VPN. The installer prints the selected profile.
+If Windows cannot identify a single profile, installation stops before making
+changes. Specify a profile explicitly and retry.
+
+| Append to the install command | When the rule applies |
+| --- | --- |
+| `--firewall-profile domain` | Domain-authenticated networks |
+| `--firewall-profile private` | Private networks |
+| `--firewall-profile public` | Public networks |
+| `--firewall-profile domain,private` | Either listed profile. Any combination of the three names works. |
+| `--firewall-profile all` | All profiles, including Public |
+
+The rule always restricts access to the controller IPv4 address, RDA program
+and TCP port. Automatic selection happens once during installation. A change
+of network or an upgrade does not expand the rule. For laptops, select only
+the profiles where the controller needs access. Automatic deployment through
+Kerberos still creates a Domain-only rule.
 
 For a custom initial RDA lifetime, append `--certificate-lifetime-months 36`
 to the install command. The default is 24 months. Subsequent renewals use
@@ -381,6 +395,11 @@ against its embedded release keys before accepting any binary. It requires a
 strictly newer version, a bounded length, the exact SHA-256 for the RDA and
 matching executable version metadata. A rejected transfer stops the operation.
 There is no fallback to another transport on signature or channel failure.
+
+Agents that support the unified manifest receive the same signed file as the
+portable release. Older agents receive the signed Windows-only entries during
+upgrade. Both formats verify the same Windows RDA. No intermediate release or
+manual changes to the checksum file are needed.
 
 The installed agent stages the verified files under `%ProgramFiles%` and runs
 its built-in maintenance procedure. Active jobs, outstanding restart tickets and
@@ -576,8 +595,12 @@ after reinstalling Windows or moving to a different domain PC.
 
 Open **F9 → Options → Controller options** while the original PC is available.
 Press **B** to save the controller certificate, its private key and every saved
-agent fingerprint in the current Windows profile. Verify the backup before
-retiring the original PC.
+Windows and Linux agent fingerprint in the current Windows profile. Linux
+entries use the address and SSH port as their identifier. The backup includes
+their associated SSH host fingerprints and pending certificate changes.
+Standalone SSH trust records and login credentials stay outside the archive.
+Create a new backup with 0.2.6 or newer to include Linux pairings. Verify it
+before retiring the original PC.
 
 ### Moving to another Windows installation
 
@@ -637,10 +660,12 @@ Press **F4** on a remote computer in review to manage it.
 | **P** | Deploy or upgrade the agent without scanning. Confirm with **Y**. The service and controller retain their own private keys. |
 | **C** | Verify a pinned connection. If the local pin is missing, recover it via authenticated WinRM only for an existing agent owned by this controller. |
 | **R** | Confirm a same-owner repair with **Y**. A conflicting pin or owner blocks repair. |
-| **X** | Uninstall this controller's paired agent from the highlighted host. Confirm with **Y** or cancel with **Esc**. |
+| **U** | Uninstall this controller's paired agent from the managed host. Confirm with **Y** or cancel with **Esc**. |
 | **Esc** | Return to the review screen with the original selections. |
 
-Uninstalling with **X** requires the pinned RDA to respond and Kerberos WinRM administration
+On the main screen, **U** removes agents from the marked computers in the current
+view, or the highlighted computer if none are marked. Confirm once for the batch.
+Windows removal requires the pinned RDA to respond and Kerberos WinRM administration
 to be available. WU-FU checks the active recovery file, agent status, enrolled
 owner, agent pin, service path and firewall rule. It removes the service, matching
 firewall rule, RDA certificate and key, executable and settings. Other files

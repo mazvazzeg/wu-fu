@@ -8,15 +8,44 @@ internal sealed record HeldQueue(PlanTarget[] Hosts, string[] Unmarked, string? 
     internal bool Contains(Target host) => Hosts.Any(h => h.Name.Equals(host.Name, StringComparison.OrdinalIgnoreCase) ||
         h.Address.Equals(host.Address, StringComparison.OrdinalIgnoreCase));
 }
-internal sealed record PendingTask(Dashboard.TreeAction Action, string Name, string Address, bool Local)
+internal sealed record PendingTask(Dashboard.TreeAction Action, string Name, string Address, bool Local,
+    SshSettings? Ssh = null, string? SshLogin = null, SshPin? DeployKey = null, string? DeployAgent = null,
+    RdaRemoval? Removal = null)
 {
     internal Target Resolve(Options options)
     {
-        if (Action is not (Dashboard.TreeAction.Assess or Dashboard.TreeAction.Deploy or Dashboard.TreeAction.Scan) ||
+        if (Action == Dashboard.TreeAction.Uninstall)
+        {
+            var host = options.Targets.SingleOrDefault(t => t.Name.Equals(Name, StringComparison.OrdinalIgnoreCase));
+            if (host == null || Local || Removal == null || options.Module is not IAgentRemoval ||
+                !host.Address.Equals(Address, StringComparison.OrdinalIgnoreCase) || host.Ssh != Ssh ||
+                host.Credential != SshLogin || DeployKey != null || DeployAgent != null)
+                throw new InvalidDataException($"Changed uninstall target or credentials for {Name}.");
+            Removal.Verify(host);
+            return host;
+        }
+        if (Removal != null || Action is not (Dashboard.TreeAction.Assess or Dashboard.TreeAction.Deploy or Dashboard.TreeAction.Scan) ||
             Action == Dashboard.TreeAction.Deploy && (Local || options.Module is not IAgentDeployment))
             throw new InvalidDataException("Unavailable queue action.");
-        return new PlanTarget(Name, Address, Local).Match(options.Targets.ToLookup(t => t.Name, StringComparer.OrdinalIgnoreCase))
+        var target = new PlanTarget(Name, Address, Local).Match(options.Targets.ToLookup(t => t.Name, StringComparer.OrdinalIgnoreCase),
+            allowSsh: Action is Dashboard.TreeAction.Assess or Dashboard.TreeAction.Scan || DeployKey != null || DeployAgent != null)
             ?? throw new InvalidDataException($"Missing or changed target {Name}. Check inventory or run discovery.");
+        if (DeployAgent != null)
+        {
+            if (Action != Dashboard.TreeAction.Deploy || DeployKey != null || Ssh == null || Ssh.Port != target.Ssh?.Port ||
+                !Protocol.IsPin(DeployAgent) || LinuxPairing.Find(target)?.Binding != DeployAgent)
+                throw new InvalidDataException("Linux RDA pairing changed. Review the saved upgrade.");
+            return target with { LinuxBindingSet = true, RequiredLinuxAgent = DeployAgent };
+        }
+        if (Ssh != target.Ssh || Ssh != null && SshLogin != target.Credential)
+            throw new InvalidDataException($"SSH endpoint or credentials changed for {Name}. Review the queue.");
+        if (Action == Dashboard.TreeAction.Deploy && Ssh != null)
+        {
+            if (DeployKey == null || LinuxPairing.Find(target) != null || SshPinStore.Default.Read(Ssh.Endpoint(target)) != DeployKey)
+                throw new InvalidDataException("SSH deployment trust changed. Reassess this host.");
+            return target with { OfferedKey = DeployKey, RequiredKey = DeployKey };
+        }
+        return target;
     }
 }
 
@@ -87,7 +116,7 @@ internal sealed partial class PlanQueue
             var t = step.Row.Host;
             return new PlanTarget(t.Name, t.Address, t.Local, step.NeedsScan ? null : step.Patches,
                 step.NeedsScan ? null : new UpdateRoute(step.Route.Online, step.Route.Proxy),
-                step.VerifyOnly, step.Restart);
+                step.VerifyOnly, step.Restart, SshBinding.Capture(t));
         }).ToArray();
         if (hosts.Length == 0) return null;
         return new(hosts, positions.Where(excluded.Contains).Select(i => Choice(i)!.Row.Host.Name).ToArray(),

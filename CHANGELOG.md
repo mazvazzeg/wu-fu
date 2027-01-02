@@ -1,5 +1,99 @@
 # Release notes
 
+## 0.2.12
+
+Build 113 brings Linux updates to the Windows x64 controller. This is the first
+published release since 0.2.0. The sections below record the interim builds.
+
+- **Linux x64** — [Assess and update Linux hosts](docs/ssh.md) over SSH or
+  use the optional systemd agent on glibc systems. Scan APT, DNF and DNF5,
+  review held packages and repository warnings, queue exact versions or all
+  eligible updates, and track progress. The RDA can finish an installation
+  after a disconnect and report the saved result when the controller returns.
+- **Deployment** — Verify SSH host keys, deploy with **P** or pair a manually
+  installed RDA. Signed upgrades use the pinned connection. Use **U** on
+  marked hosts to uninstall in parallel with one confirmation.
+- **Runtime** — The Windows controller and Windows agent move from .NET 8 to
+  .NET 10. All three binaries are self-contained. Keep both agent binaries and
+  the two signed checksum files beside the controller.
+- **Logs** — [Daily and per-host controller logs](docs/operations.md#update-logs)
+  identify the transport and installation operation. **F2 → View RDA log**
+  reads a paired agent's current or previous log over mutual TLS.
+- **Windows** — Manual installation can select the active firewall profile
+  automatically. Existing paired 0.2.0 Windows agents support signed upgrades.
+
+**Linux test builds before 111** used `/usr/local/lib/wu-fu/`. Save any logs
+you need, [uninstall and redeploy](docs/ssh.md#uninstall-or-redeploy-a-linux-rda)
+with **U** then **P**. The service and temporary upgrade helper now live under
+`/usr/local/bin/wu-fu/` for [SELinux compatibility](docs/ssh.md#linux-rda-files-and-selinux).
+Fresh installations need no migration.
+
+## 0.2.8
+
+- **U** replaces **X** for RDA uninstall. Mark hosts or groups, confirm once, and track each result in the tree. Jobs use the normal parallel limit. Waiting removals appear in **F7** and restore paused with their original trust checks.
+
+## 0.2.7
+
+- Build 111 fixes Linux RDA startup on SELinux hosts by moving fresh installations and upgrade staging under `/usr/local/bin/wu-fu`. Highlight a Linux host and use **X** to [uninstall over SSH](docs/ssh.md#uninstall-or-redeploy-a-linux-rda), then **P** to redeploy. Existing installations are not migrated.
+
+- Build 110 flags **KEPT** packages during APT scans and explains deferrals in **F3** package details when possible. The host tree now identifies RDA upgrades and queued deployments explicitly.
+
+- Build 109 adds **F** for one-time approval in the APT removal preview. If dependency resolution fails, WU-FU checks which selected versions can be upgraded without removals and records the rest as skipped.
+
+- Build 108 identifies failed APT and DNF repositories in host details and logs. Interactive APT jobs preview proposed removals before installation. With no marks, host actions use the highlighted computer and F7 can start or save a highlighted HOLD item.
+
+- Build 107 adds opt-in [Linux installation settings](docs/ssh.md#linux-installation-settings) for APT package removals and continuing with working APT, DNF or DNF5 repositories. Incomplete repository coverage is flagged in the TUI and logs.
+
+- Build 106 identifies the failing APT scan stage and retains repository hosts, HTTP responses and signing errors in the Linux RDA log while filtering sensitive URL and authentication fields.
+
+- Build 105 adds **F2 → View RDA log** for paired Windows and Linux hosts. Inspect current or rotated logs over mutual TLS, even during installation.
+
+- Build 104 records the Linux transport and endpoint, adds [per-host and agent logs](docs/operations.md#update-logs) and links installations by operation ID. APT and DNF failures now include a short explanation when recognized.
+
+- Build 103 suggests the controller IPv4 for new SSH hosts. SSH enrollment reports the failed step and can restrict connections inside the agent when UFW and firewalld are inactive.
+- Credential usage reflects edited and deleted hosts immediately, including changes made before saving.
+
+- Start with a fresh Linux RDA deployment or manual installation. This is the first Linux agent baseline for signed upgrades over mutual TLS.
+- **P** upgrades a paired Linux agent without SSH or a package scan. **S** follows `auto_upgrade`. **A** checks the version without upgrading.
+- The Linux agent verifies the signed release, rejects older or altered packages and hands installation to systemd. The controller checks the requested build over the original pairing.
+- Removed the earlier Linux pairing migration and SSH upgrade path. Windows compatibility is unchanged.
+
+## 0.2.6
+
+- Linux RDAs use the configured certificate lifetime and renewal window and participate in gradual and strict controller rotation. Upgrade older Linux agents first.
+- Encrypted controller backups include Linux pairings, associated SSH host fingerprints and outstanding certificate changes. Create a fresh backup after upgrading.
+- [Install and register Linux RDAs manually](docs/ssh.md#install-the-linux-rda-manually) without SSH. Local upgrade preserves the pairing. Local uninstall removes the agent and its managed firewall exception.
+- Limit UFW or firewalld exceptions to the controller IPv4 address and configured RDA port. SSH deployment can opt in per host.
+
+## 0.2.5
+
+- One signed checksum file covers the controller and both agents. Older Windows RDAs receive a compatible signed manifest during upgrade.
+
+- [Deploy the Linux RDA](docs/ssh.md#deploy-the-linux-rda) with **P** after SSH assessment on x64 glibc hosts running systemd.
+- Scan and install APT and DNF updates over pinned mutual TLS. Installations continue if the controller disconnects. Resume queries the latest saved receipt.
+- Linux RDA restarts share the serial queue and require a changed boot ID and a fresh package scan.
+
+## 0.2.4
+
+- The Windows controller and RDA now include .NET 10. Both remain self-contained x64 executables.
+- Updated the Windows directory service and service controller packages and the certificate loader used to restore controller backups.
+
+## 0.2.3
+
+- [Scan APT and DNF packages over SSH](docs/ssh.md#scan-and-review) with **S** or `--scan`. Use **Enter** to review candidates and **F3** for details.
+- [Install all eligible upgrades or selected package versions](docs/ssh.md#install-packages) using the shared JOB and HOLD queues. Linux restarts use the serial restart queue and verify the boot ID before continuing.
+- Follow live APT, DNF and DNF5 package progress in the host tree, F7 and the update log.
+- Show compact Linux release names in the tree and keep the full distribution name in host details.
+
+## 0.2.2
+
+- [Assess Linux hosts over SSH](docs/ssh.md) using password or private key credentials. Confirm new fingerprints one at a time during assessment while other workers continue. Changed keys block authentication.
+- Check direct access, `sudo` or `su -` and review distribution, architecture, kernel, uptime and package tools with **F3**. Linux hosts are excluded from Windows update jobs.
+
+## 0.2.1
+
+- [Manual RDA installation](docs/active-directory.md#install-the-rda-without-winrm) now uses the profile of the network adapter that routes to the controller. Override it with `--firewall-profile domain`, `private`, `public`, a comma-separated list or `all`. Access stays restricted to the controller IP, RDA executable and TCP port.
+
 ## 0.2.0
 
 - The controller and RDA now verify [digitally signed checksums](README.md#verify-the-download) to detect altered or mismatched executables.

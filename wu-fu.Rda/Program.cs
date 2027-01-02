@@ -43,7 +43,8 @@ internal sealed class AgentService : ServiceBase
         lifetime = new();
         var server = new AgentServer(certificate!, config.Owner, WindowsUpdate.Run, WindowsRestart.Schedule,
             receipts: new ReceiptStore(Path.Combine(AppContext.BaseDirectory, "install.receipt")), settingsPath: path,
-            agentKeys: new AgentCertificates(StoreLocation.LocalMachine), upgrades: AgentUpgrade.Installed());
+            agentKeys: new AgentCertificates(StoreLocation.LocalMachine), upgrades: AgentUpgrade.Installed(),
+            log: new AgentLog(AppContext.BaseDirectory));
         listener = server.Start(System.Net.IPAddress.Any, config.Port, lifetime.Token);
         _ = listener.ContinueWith(_ => { ExitCode = 1; Stop(); }, TaskContinuationOptions.OnlyOnFaulted);
     }

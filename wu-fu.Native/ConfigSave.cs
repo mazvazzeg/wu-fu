@@ -122,6 +122,8 @@ internal sealed partial class Options
         ["restart_failure_action"] = ContinueOnRestartFailure ? "continue" : "abort",
         ["restart_failure_threshold"] = RestartFailureThreshold.ToString(),
         ["auto_rescan"] = AutoRescan ? "yes" : "no",
+        ["apt_allow_removals"] = Route.Linux.AptAllowRemovals ? "yes" : "no",
+        ["allow_partial_repositories"] = Route.Linux.PartialRepositories ? "yes" : "no",
         ["auto_uninstall_rda"] = AutoUninstallRda ? "yes" : "no",
         ["accept_eula"] = Route.AcceptEula ? "yes" : "no",
         ["interactive_updates"] = Route.InteractiveAction,

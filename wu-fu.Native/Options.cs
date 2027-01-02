@@ -8,6 +8,16 @@ internal sealed record Target(string Name, string Address, bool Local, string[] 
 {
     public bool Custom { get; init; }
     public bool AgentOnly { get; init; }
+    internal SshSettings? Ssh { get; init; }
+    internal SshPin? RequiredKey { get; init; }
+    internal string? RequiredLinuxAgent { get; init; }
+    internal bool LinuxBindingSet { get; init; }
+    internal volatile bool LinuxEnrolled;
+    internal volatile int LinuxRdaPort;
+    internal volatile LinuxAssessment? Linux;
+    internal volatile string[] RepositoryIssues = [];
+    internal volatile SshPin? OfferedKey;
+    internal bool UsesKerberos => !Local && !AgentOnly && Ssh == null;
     internal Target? DirectorySource { get; init; }
     public MachineRole? DirectoryRole { get; init; }
     internal string? CredentialDomain { get; init; }
@@ -27,6 +37,7 @@ internal sealed record Target(string Name, string Address, bool Local, string[] 
 
     internal string WindowsLabel(bool compact = false, bool release = false)
     {
+        if (Ssh != null) return Linux?.ShortName ?? "Linux";
         var reported = ReportedWindows;
         var os = reported?.Number ?? DirectoryWindows;
         if (os == null) return "-";
@@ -42,10 +53,10 @@ internal sealed record Target(string Name, string Address, bool Local, string[] 
     private Version? AgentVersion(string? fallback) => Local ? null :
         ReportedAgent ?? (Version.TryParse(fallback, out var agent) && agent.Revision >= 0 ? agent : null);
 
-    internal string AgentLabel(string? fallback = null) => Local ? "local" : AgentVersion(fallback)?.ToString() ?? "-";
+    internal string AgentLabel(string? fallback = null) => Ssh != null ? ReportedAgent?.ToString() ?? "SSH" : Local ? "local" : AgentVersion(fallback)?.ToString() ?? "-";
     internal bool Outdated(string? fallback = null) => AgentVersion(fallback) is { } version && version < Build.AgentVersion;
 
-    internal string VersionDetails(string? fallback = null) =>
+    internal string VersionDetails(string? fallback = null) => Ssh != null ? Ssh.Details(this) :
         $"Windows {WindowsLabel(release: true)} | RDA {AgentLabel(fallback)}" +
         (string.IsNullOrWhiteSpace(DirectoryOS) ? "" : " | AD OS: " + Dashboard.Clean(DirectoryOS));
 
@@ -68,7 +79,7 @@ internal sealed record Target(string Name, string Address, bool Local, string[] 
         }
     }
 
-    public string? CredentialTarget => Credential == null ? null : "wu-fu/" + Credential;
+    public string? CredentialTarget => Credential == null || Ssh != null ? null : "wu-fu/" + Credential;
     public string Label => SkipReason != null || Name.Equals(Address, StringComparison.OrdinalIgnoreCase)
         ? Name : $"{Name} ({Address})";
 }
@@ -79,20 +90,23 @@ internal sealed partial class Options
         Usage: wu-fu.exe [--review | --scan] [--local] [--host NAME] [--config FILE] [--port N]
           Default       Built-in AD module. Review wu-fu.conf beside wu-fu.exe. Space marks hosts or groups.
                         D discovers the joined domain or refreshes configured AD scopes.
-                        Insert adds a custom host. Delete removes one. C assigns a credential for domain management.
+                        Insert adds a custom host. Delete removes one. C assigns a domain or SSH login.
+                        Linux: management=ssh. Scan APT/DNF over SSH or deploy the x64 systemd RDA with P.
+                        Enter reviews updates. F4 manages SSH or pairs a manual RDA. F2 opens agent logs.
+                        Verify each new fingerprint independently. Y saves and continues. N or Esc skips.
                         Shift+F9 reviews and saves changes.
                         Left/Right fold or expand groups. Space marks and advances.
                         / filters by status, name or address. Try DTSRV01* or 192.168.1.*. Esc clears.
                         Hidden marks are kept and excluded from tree actions.
                         F10 quits. AD DC identifies domain controllers. F3 or I shows role and health.
                         A assesses in the tree. F3 or I shows details. 1 marks deploy/upgrade, 2 scan-ready.
-                        P deploys or upgrades marked remote agents only. Confirm with Y. No scan.
+                        P deploys or upgrades remote agents. Confirm with Y. No scan.
                         F9 opens Hosts, Updates, Plans, History and Options. J reviews an interrupted plan.
                         Plans saves named host sequences. Load one to scan and install in order.
           --run-plan NAME   Run a saved queue unattended, honoring its remove-completed setting.
           --restart         With --run-plan, also authorize reboots under restart_policy.
-                        F4 then X removes a paired RDA from one remote host.
-                        A assesses and S scans marked hosts. Select at least one host in the tree.
+                        U uninstalls RDAs on marked hosts, or the highlighted computer if none are marked.
+                        A assesses and S scans. With no visible marks, host actions use the highlighted computer.
                         Space marks hosts, groups, updates or HOLD entries.
                         Tree and update review: + marks all, - clears, * inverts. Use main keys or keypad.
                         Held updates stay unmarked.
@@ -108,7 +122,7 @@ internal sealed partial class Options
                         Manual updates default to skip. Force tries silent installation and respects license settings.
                         Shift+F5 allows reboot if required by default. B reboots pending hosts only.
                         Y confirms, Esc cancels.
-                        Tree installs all scanned updates on marked hosts only.
+                        Use F2 in the tree to queue updates from completed scans.
                         Update review installs marked updates or the highlighted one.
                         f forces the selection once. Shift+F follows the Shift+F5 restart policy.
                         L approves licenses for the selection if needed. Y starts the install.
@@ -309,6 +323,9 @@ internal sealed partial class Options
         o.Module = (createModule ?? Modules.Create)(o.moduleId ?? "ad");
         o.RestrictedHosts = names.Count > 0;
         await o.Module.LoadInventoryAsync(o, o.Sections, names.ToArray(), local, ct);
+        if (o.Mode is not (Mode.Scan or Mode.Assess) && o.Targets.Any(t => t.Ssh != null) &&
+            !(o.Mode is Mode.Deploy or Mode.Enroll or Mode.ForgetAgent && o.RestrictedHosts && o.Targets.All(t => t.Ssh != null)))
+            throw new ArgumentException(SshProvider.NoAgent);
         if (o.Targets.Count == 0) throw new InvalidOperationException("No computers in this inventory.");
         o.RememberConfiguration();
         return o;
@@ -434,13 +451,16 @@ internal sealed partial class Options
                 case "interactive_updates":
                     Route = Route.WithInteractiveAction(parts[1]);
                     break;
-                case "accept_eula" or "force_replication" or "deploy_missing" or "auto_rescan" or "auto_uninstall_rda":
+                case "accept_eula" or "force_replication" or "deploy_missing" or "auto_rescan" or "auto_uninstall_rda"
+                    or "apt_allow_removals" or "allow_partial_repositories":
                     bool enabled = parts[1].ToLowerInvariant() switch
                     {
                         "yes" => true, "no" => false,
                         _ => throw new ArgumentException($"{key} must be yes or no.")
                     };
                     if (key == "accept_eula") Route = Route with { AcceptEula = enabled };
+                    else if (key == "apt_allow_removals") Route = Route with { Linux = Route.Linux with { AptAllowRemovals = enabled } };
+                    else if (key == "allow_partial_repositories") Route = Route with { Linux = Route.Linux with { PartialRepositories = enabled } };
                     else if (key == "force_replication") ForceReplication = enabled;
                     else if (key == "auto_rescan") AutoRescan = enabled;
                     else if (key == "auto_uninstall_rda") AutoUninstallRda = enabled;

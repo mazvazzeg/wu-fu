@@ -29,6 +29,7 @@ internal sealed partial class PlanQueue
         var b = incoming.Row.Host;
         if (target.NeedsScan || incoming.NeedsScan || target.VerifyOnly || incoming.VerifyOnly ||
             !a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase) || a.Local != b.Local ||
+            SshBinding.Capture(a) != SshBinding.Capture(b) ||
             !a.Address.Equals(b.Address, StringComparison.OrdinalIgnoreCase) ||
             target.Route.Online != incoming.Route.Online || target.Route.Proxy != incoming.Route.Proxy)
             throw new InvalidOperationException("Only exact updates for the same host and source can be combined.");
@@ -135,12 +136,27 @@ internal sealed partial class PlanQueue
         index = order.FindIndex(i => Choice(i)!.Row.Host == target);
     }
 
-    internal async Task<NamedPlan?> SaveNamed(Options options, ReviewSelection review, PlanPicker picker,
-        Action saveHold, CancellationToken ct)
+    private bool NoMarkedHosts => order.Count > 0 && order.All(excluded.Contains);
+
+    internal NamedPlan SaveScope(Options options, ReviewSelection review, bool focused)
     {
         inventory = options.Targets;
+        if (NoMarkedHosts)
+        {
+            if (!focused) throw new InvalidOperationException("Highlight a HOLD row or mark HOLD hosts.");
+            var step = Prepare(review, options.Targets, single: true).Plan.Choices.Single();
+            return NamedPlan.Capture("Queue", [step.Row.Host], [step], removeCompleted ?? !step.NeedsScan);
+        }
         ValidateScans(review);
-        var saved = await picker.SaveAsync(Snapshot(), original, binding, ct);
+        return Snapshot();
+    }
+
+    internal async Task<NamedPlan?> SaveNamed(Options options, ReviewSelection review, PlanPicker picker,
+        Action saveHold, CancellationToken ct, bool focused = false)
+    {
+        var scope = SaveScope(options, review, focused);
+        if (NoMarkedHosts) return await picker.SaveAsync(scope, null, null, ct);
+        var saved = await picker.SaveAsync(scope, original, binding, ct);
         if (saved == null) return null;
         original = saved.Name;
         binding = saved.Binding;
@@ -202,17 +218,20 @@ internal sealed partial class PlanQueue
             if (!busy && MarkedCount + hold.MarkedCount == 0)
             {
                 if (Ready(all: true)) actions.Add(new("Start all HOLD hosts...", 0, Plan: PlanCommand.StartAllHold, Shortcut: ""));
-                if (Ready()) actions.Add(new("Start marked HOLD hosts...", 0, Plan: PlanCommand.StartMarkedHold, Shortcut: ""));
+                if (hold.NoMarkedHosts && held && Ready(single: true))
+                    actions.Add(new("Start highlighted HOLD item...", 0, Plan: PlanCommand.StartMarkedHold, Shortcut: ""));
+                else if (Ready()) actions.Add(new("Start marked HOLD hosts...", 0, Plan: PlanCommand.StartMarkedHold, Shortcut: ""));
             }
-            if (hold.order.Any(i => !hold.excluded.Contains(i)))
+            if (!hold.NoMarkedHosts || held)
             {
                 try
                 {
-                    hold.ValidateScans(review);
-                    hold.Snapshot();
-                    actions.Add(new("Save marked HOLD hosts as plan...", ConsoleKey.S));
+                    hold.SaveScope(options, review, held);
+                    actions.Add(new(hold.NoMarkedHosts ? "Save highlighted HOLD item as plan..." :
+                        "Save marked HOLD hosts as plan...", ConsoleKey.S));
                 }
                 catch (InvalidDataException) { }
+                catch (InvalidOperationException) { }
             }
             actions.Add(new("Remove completed work from saved plan", ConsoleKey.F2,
                 Shortcut: hold.RemoveCompleted ? "[ON]" : "[OFF]"));
@@ -241,7 +260,7 @@ internal sealed partial class PlanQueue
     internal async Task<QueueSubmission?> EditAsync(PlanQueue hold, Options options,
         ReviewSelection review, PlanPicker picker, object workerGate, Action<int, Row> toggleRestart,
         Action saveHold, Action saveOrder, Action<int, Row, WaitingEdit> editJob,
-        bool canSubmit, CancellationToken ct, string? message = null)
+        bool canSubmit, CancellationToken ct, string? message = null, SshTrustQueue? sshTrust = null)
     {
         var owner = order.Count == 0 ? hold : this;
         marks.Clear();
@@ -266,19 +285,27 @@ internal sealed partial class PlanQueue
             }
             var status = QueueStatus.Read(snapshot, hold.HostCount, options.Parallel, pool!);
             DrawEditor(hold, options, snapshot, rows, current, status);
+            var fingerprint = pending == null ? sshTrust?.Current : null;
             bool visible = pending == null || Prompt.Box(confirmRestart ? "ALLOW REBOOT?" : "REMOVE WAITING HOST?",
                 pending.Host.Label + "\n" + (confirmRestart ? "Apply the restart policy after installation." :
                 pending.Result == null ? "Skip this host for this run." : "Skip restart and remaining steps. Installed updates stay installed."),
                 "[Y] Confirm   [Esc] Cancel", true);
+            if (fingerprint is { } dialog) visible = dialog.Draw();
             while (!Console.KeyAvailable && size == (Console.WindowWidth, Console.WindowHeight))
             {
                 await Task.Delay(80, ct);
+                if (pending == null && fingerprint != sshTrust?.Current) break;
                 var latest = live();
                 if (!latest.SequenceEqual(snapshot) || SyncRestarts(latest) ||
                     status.Jobs > 0 && pool!.Free != status.Limit - status.Workers) { snapshot = latest; break; }
             }
             if (!Console.KeyAvailable) continue;
             var input = Console.ReadKey(true);
+            if (fingerprint is { } shown)
+            {
+                sshTrust!.Handle(shown, input, visible && size == (Console.WindowWidth, Console.WindowHeight));
+                continue;
+            }
             if (SelectionKeys.Resolve(input) is not { } key) continue;
             notice = null;
             try
@@ -321,6 +348,8 @@ internal sealed partial class PlanQueue
                     if (item.Plan is PlanCommand.StartAllHold or PlanCommand.StartMarkedHold)
                     {
                         if (snapshot.Any(r => !r.Done)) { notice = "JOB still active. Tab promotes one HOLD host."; continue; }
+                        if (item.Plan == PlanCommand.StartMarkedHold && owner == hold && hold.NoMarkedHosts)
+                            return hold.Prepare(review, options.Targets, single: true) with { Immediate = false };
                         return hold.Prepare(review, options.Targets, all: item.Plan == PlanCommand.StartAllHold);
                     }
                     key = item.Key;
@@ -442,7 +471,7 @@ internal sealed partial class PlanQueue
                 }
                 else if (key == ConsoleKey.S && hold.HostCount > 0)
                 {
-                    if (await hold.SaveNamed(options, review, picker, saveHold, ct) is { } savedPlan)
+                    if (await hold.SaveNamed(options, review, picker, saveHold, ct, held) is { } savedPlan)
                         notice = "Saved HOLD as " + savedPlan.Name;
                 }
                 else if (key == ConsoleKey.Delete)
@@ -567,7 +596,7 @@ internal sealed partial class PlanQueue
             string reboot = choice == null ? "-" : choice.Restart ? "yes" : "no";
             string status = held ? "HOLD" : JobProgress.Describe(row).Label;
             string step = choice == null ? jobs![i].Action : choice.NeedsScan ? "Auto" : choice.PendingOnly ? "Reboot" : $"Exact {choice.Patches.Length}";
-            if (!held) step += "  " + row.State;
+            if (!held) step += "  " + JobProgress.Describe(row).Status;
             if (held && hold.unavailable.Contains(i)) step = "Unavailable";
             string version = wide ? $"{row.Host.WindowsLabel(),-21} {row.Version,-11} " : "";
             Line($" {(held ? "HOLD" : "JOB ")}  {arrow} {name,-21} {reboot,-7} {status,-8} {version}{step}",

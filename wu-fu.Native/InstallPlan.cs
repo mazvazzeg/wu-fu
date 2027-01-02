@@ -47,8 +47,8 @@ internal sealed class InstallPlan
     internal InstallPlan WithPolicies(Options options)
     {
         if (Saved != null || PendingOnly) return this;
-        Restore = options.Restore;
-        AutoUninstallRda = options.AutoUninstallRda && choices.Any(c => !c.Row.Host.Local && !c.Row.Host.AgentOnly);
+        Restore = choices.All(c => c.Row.Host.Ssh != null) ? RestorePolicy.Off : options.Restore;
+        AutoUninstallRda = options.AutoUninstallRda && choices.Any(c => c.Row.Host.UsesKerberos);
         AlwaysRestart = Restart && options.AlwaysRestart;
         // Force applies only to these revisions, even if the user marked every offer.
         if (forceOnce) return this;
@@ -57,7 +57,7 @@ internal sealed class InstallPlan
         {
             var c = choices[i];
             var route = c.NeedsScan ? options.Route :
-                c.Route with { AcceptEula = options.Route.AcceptEula, AbortInteractive = options.Route.AbortInteractive,
+                c.Route with { Linux = options.Route.Linux, AcceptEula = options.Route.AcceptEula, AbortInteractive = options.Route.AbortInteractive,
                     ForceInteractive = options.Route.ForceInteractive, Exact = Sequence != null || FromQueue };
             SetRoute(i, route);
         }
@@ -136,11 +136,11 @@ internal sealed class InstallPlan
     }
 
     internal static InstallPlan? QueueSelection(ReviewSelection review, UpdateReview? updates,
-        UpdateRoute route, bool exact, bool restart)
+        UpdateRoute route, bool exact, bool restart, ReviewEntry? focus = null)
     {
         if (exact)
-            return updates == null ? MarkedHosts(review, restart) : updates.SelectionForQueue(restart, highlighted: true);
-        Target[] hosts = updates == null ? review.ScanTargets() : [updates.Host];
+            return updates == null ? MarkedHosts(review, restart, focus: focus) : updates.SelectionForQueue(restart, highlighted: true);
+        Target[] hosts = updates == null ? review.ScanTargets(focus) : [updates.Host];
         if (hosts.Length == 0) return null;
         return Ordered("Queue", hosts.OrderBy(t => t.Local).ToArray(), route, restart);
     }
@@ -213,17 +213,23 @@ internal sealed class InstallPlan
         }
         else if (reason == null)
         {
-            patches = patches.Where(p => !p.Reoffered).ToArray();
+            patches = patches.Where(p => !p.Reoffered && !p.PackageHeld).ToArray();
             if (row is not { Done: true } || result is not { Info.Route.Valid: true, Error: null } ||
                 (row.Failed || result.Warning != null) && !row.OnlyReoffers)
                 reason = "Successful scan required";
-            else if (result.RebootRequired || result.RestartScheduled) reason = "Restart and rescan first (B for reboot only)";
+            else if (result.RebootRequired && host.Ssh == null || result.RestartScheduled) reason = "Restart and rescan first (B for reboot only)";
+            else if (patches.Length == 0 && result.Updates.Any(p => p.PackageHeld)) reason = "Packages held by APT";
             else if (patches.Length == 0 && result.ReofferedCount > 0) reason = "Updates held. R in update review to release";
             else if (patches.Length == 0) reason = "No pending updates";
             else if (patches.Length > Request.BatchLimit) reason = "Select a smaller batch in review";
             else if (!patches.All(p => Request.ValidId(p.Identity)) ||
                      patches.DistinctBy(p => p.Identity!.Id).Count() != patches.Length)
                 reason = "Invalid update identities. Rescan";
+        }
+        if (reason == null && host.Ssh != null)
+        {
+            try { row = row! with { Host = SshBinding.Capture(host)!.Bind(host) }; }
+            catch (InvalidDataException ex) { reason = ex.Message; }
         }
         if (reason != null)
         {
@@ -233,12 +239,11 @@ internal sealed class InstallPlan
         else choices.Add(new(row!, patches.ToArray(), Restart, Completed: row!.Completed));
     }
 
-    public static InstallPlan MarkedHosts(ReviewSelection review, bool restart, bool pendingOnly = false)
+    public static InstallPlan MarkedHosts(ReviewSelection review, bool restart, bool pendingOnly = false, ReviewEntry? focus = null)
     {
         var plan = new InstallPlan(restart, pendingOnly);
-        if (review.Count > 0)
-            foreach (var target in review.ScanTargets().OrderBy(t => plan.Restart && t.Local))
-                plan.Add(target, review.Status(target));
+        foreach (var target in review.ScanTargets(focus).OrderBy(t => plan.Restart && t.Local))
+            plan.Add(target, review.Status(target));
         return plan;
     }
 
@@ -344,7 +349,11 @@ internal sealed class InstallPlan
         else if (FromQueue)
             Line($" Hosts {choices.Count}   Auto hosts {choices.Count(c => c.NeedsScan)}   Exact updates {choices.Sum(c => c.Patches.Length)}   Reboot allowed {choices.Count(c => c.Restart)}", ConsoleColor.White);
         else Line($" Hosts {choices.Count}   Updates {choices.Sum(c => c.Patches.Length)}   Skipped {Excluded}", ConsoleColor.White);
-        if (!PendingOnly && choices.FirstOrDefault()?.Route is { } policy)
+        if (!PendingOnly && choices.Any(c => c.Row.Host.Ssh != null))
+            Line(" Linux: selected versions plus required dependencies. Services may restart.", ConsoleColor.Yellow);
+        if (!PendingOnly && choices.Any(c => c.Row.Host.Ssh != null && c.Route.Linux.AptAllowRemovals))
+            Line(" WARNING: APT may remove conflicting packages and services.", ConsoleColor.Yellow);
+        if (!PendingOnly && choices.FirstOrDefault(c => c.Row.Host.Ssh == null)?.Route is { } policy)
             Line($" Accept EULAs {(policy.AcceptEula ? "YES" : "no")}   Manual updates: {policy.InteractiveAction}", ConsoleColor.Yellow);
         if (AutoUninstallRda)
             Line(" Uninstall paired RDA after successful jobs on Kerberos-managed hosts.", ConsoleColor.Yellow);
@@ -362,7 +371,7 @@ internal sealed class InstallPlan
         {
             Line(PendingOnly ? " Pending reboots only. No updates installed."
                 : AlwaysRestart ? " Always restart after successful install."
-                : " Restart only if Windows requires it.", ConsoleColor.Yellow);
+                : " Restart only when required by the host.", ConsoleColor.Yellow);
             Line(Sequence == null && !PendingOnly && Saved == null && !OrderedRestarts
                 ? " Reboot as ready, one at a time. 60s delay."
                 : " One host at a time. 60s restart countdown.", ConsoleColor.Yellow);
@@ -397,12 +406,13 @@ internal sealed class InstallPlan
                 (Saved == null ? "" : $"   Saved stage: {choice.Row.State}"), ConsoleColor.White);
             if (choice.Row.Host.Baseline is { Ready: false } check)
                 AddLine($"   Warning: {check.Summary} at assessment. Review before proceeding.", ConsoleColor.Yellow);
-            AddLine($"   Source: {choice.Route.Source}   Proxy: {choice.Route.Proxy ?? "system"}", ConsoleColor.Cyan);
+            AddLine(choice.Row.Host.Ssh != null ? "   SSH | Host repositories | APT holds respected" :
+                $"   Source: {choice.Route.Source}   Proxy: {choice.Route.Proxy ?? "system"}", ConsoleColor.Cyan);
             foreach (var p in choice.Patches)
             {
                 var label = p.Label(choice.Route);
                 AddLine($"   {(label == "" ? "" : label + "  ")}{p.Kb}  {p.Title}", label == "" ? ConsoleColor.Gray : ConsoleColor.Yellow);
-                AddLine($"   {p.Identity!.Id:D}  rev {p.Identity.Revision}", ConsoleColor.DarkGray);
+                if (choice.Row.Host.Ssh == null) AddLine($"   {p.Identity!.Id:D}  rev {p.Identity.Revision}", ConsoleColor.DarkGray);
             }
         }
         int capacity = h - y - 2;
