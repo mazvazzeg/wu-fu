@@ -68,6 +68,13 @@ internal sealed class PackageDiagnostics(Action<string>? log, bool refresh = fal
         line = line.Trim().Replace('\t', ' ');
         if (line.Length is 0 or > 4096) return;
         if (line.Any(char.IsControl)) return;
+        if (log != null && lines < 60 && WuFu.Native.AptDiagnostics.Explain(line) is { } detail)
+        {
+            lines++;
+            log("Package manager | " + detail);
+            if (!detail.Contains("Generating")) { reason = detail; priority = 4; }
+            return;
+        }
         if (!(continuation || issue != null && (line.StartsWith("- Curl error") || line.StartsWith("- Status code:") ||
             line.StartsWith("Errors during downloading metadata") || line.StartsWith("Failed to download metadata") ||
             line.StartsWith(">>> Curl error") || line.StartsWith(">>> Status code:") ||

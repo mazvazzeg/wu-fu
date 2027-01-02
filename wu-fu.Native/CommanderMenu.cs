@@ -81,6 +81,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
     private static readonly MenuItem[] History = [new("Update reports...", ConsoleKey.Enter, Shortcut: "", Reports: true)];
     internal bool OpenHistory { get; private set; }
     internal Target? OpenLog { get; private set; }
+    internal Target? OpenApt { get; private set; }
     private MenuItem[] Hosts =>
     [
         new("Active Directory discovery", ConsoleKey.D), new("Assessment", ConsoleKey.A),
@@ -250,6 +251,7 @@ internal sealed class CommanderMenu(Options options, MenuView view, bool idle = 
         if (Disabled(item) is { } reason) { error = reason; return null; }
         Closed = true;
         if (item.LogHost != null) { OpenLog = item.LogHost; return null; }
+        if (item.AptHost != null) { OpenApt = item.AptHost; return null; }
         if (item.Reports) { OpenHistory = true; return null; }
         if (item.Selection != SelectionCommand.None) { Selection = item.Selection; return null; }
         Plan = item.Plan;

@@ -2,6 +2,19 @@ namespace WuFu.Native;
 
 internal static partial class SshProvider
 {
+    internal static async Task<AptHealth> CheckApt(Target host, AptAction action, Action<string> progress,
+        CancellationToken ct, SshPinStore? store = null)
+    {
+        AptHealth? health = null;
+        var result = await Run(host, (s, _) => progress(s), ct, store, null, true, async (session, token) =>
+        {
+            health = await session.CheckApt(action, token);
+            return new PackageScan("APT", false, [], false);
+        });
+        if (result.Packages == null || health == null) throw new InvalidOperationException(result.Message);
+        return health;
+    }
+
     internal static async Task<string[]> Preview(Target host, Options options, LinuxPolicy policy,
         PatchId[] ids, Action<string> progress, CancellationToken ct, SshPinStore? store = null)
     {
@@ -57,6 +70,7 @@ internal static partial class SshProvider
                 var check = await session.Scan(token);
                 if ((pendingOnly || !alwaysRestart) && !check.RebootRequired)
                     throw new InvalidOperationException("Linux no longer reports a required restart. Rescan.");
+                await session.CheckRestart(token);
                 before = current;
                 record?.Invoke(current);
                 progress("Linux | Scheduling restart in 60 seconds");
@@ -84,7 +98,7 @@ internal static partial class SshProvider
                     if (current == before) return new PackageScan("", false, [], false);
                     changed = true;
                     progress("Linux | New boot verified. Checking package manager");
-                    return await session.Scan(token);
+                    return await session.Scan(token, inspect: true);
                 }, policy: route.Linux);
                 probe(reached);
                 if (state.Packages == null)

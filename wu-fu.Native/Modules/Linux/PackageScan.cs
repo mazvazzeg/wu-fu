@@ -33,6 +33,14 @@ internal sealed record PackageScan(string Provider, bool CachedIndex, LinuxPacka
     internal bool RebootKnown { get; init; } = Provider == "APT" || RebootMarker;
     internal bool PartialRepositories { get; init; }
     internal bool KeptUnknown { get; init; }
+    internal AptHealth? Health { get; init; }
+    internal PackageScan WithHealth(AptHealth? health) => this with
+    {
+        Health = health,
+#if WINDOWS
+        Warning = health?.Problem == null ? Warning : health.Report,
+#endif
+    };
     internal const string KeptWarning = "APT | Could not check kept-back packages. Review before installing.";
     internal string? DnfRepositories { get; init; }
     internal const string RepositoryWarning = "WARNING: partial repositories. Updates may be missing.";

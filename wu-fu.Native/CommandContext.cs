@@ -73,6 +73,10 @@ internal sealed class CommandContext
         }
 
         if (!group && host != null) context.OfferLog(host);
+        if (!group && host is { Local: false, SkipReason: null, Ssh: not null } &&
+            admission == null && !recovering && rows.All(r => r.Done) &&
+            PackageProviders.Detect((review.Status(host)?.Host.Linux ?? host.Linux)?.Packages ?? "") is AptProvider)
+            context.Selection.Add(new("Check / repair dpkg or initrd...   " + host.Name, 0, Shortcut: "", AptHost: host));
         if (updates == null)
         {
             foreach (var edit in new[] { ConsoleKey.Insert, ConsoleKey.Delete, ConsoleKey.C })

@@ -5,7 +5,7 @@ namespace WuFu.Native;
 
 // One parser per transaction. Only emit recognized fields, never raw SSH output
 // (repository URLs, prompts and package script output can contain secrets).
-internal sealed partial class PackageProgress(string provider, Action<string> report)
+internal sealed partial class PackageProgress(string provider, Action<string> report, bool diagnostics = false)
 {
     private bool downloading;
     private bool installing;
@@ -16,7 +16,11 @@ internal sealed partial class PackageProgress(string provider, Action<string> re
     {
         line = line.Trim();
         if (line.Length is 0 or > 2048) return;
-        if (provider == "APT") Apt(line);
+        if (provider == "APT")
+        {
+            if (diagnostics && AptDiagnostics.Explain(line) is { } detail) report(detail);
+            else Apt(line);
+        }
         else Dnf(line);
     }
 

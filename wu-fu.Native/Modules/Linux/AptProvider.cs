@@ -4,8 +4,7 @@ internal sealed class AptProvider : IPackageProvider
 {
     public string Name => "APT";
     public string InstallCommand(LinuxPackage[] selected, LinuxPolicy policy = default, string? repositories = null) =>
-        "/usr/bin/env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a /usr/bin/apt-get -y -q " +
-        "-o APT::Status-Fd=2 -o Dpkg::Use-Pty=0 " +
+        "/usr/bin/apt-get -y -q -o APT::Status-Fd=3 -o Dpkg::Use-Pty=0 " +
         (policy.AptAllowRemovals ? "" : "--no-remove ") +
         "--only-upgrade -o Dpkg::Options::=--force-confold install " +
         PackageProviders.Arguments(selected, true);

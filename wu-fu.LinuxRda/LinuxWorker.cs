@@ -51,7 +51,8 @@ internal sealed class LinuxWorker(string directory, ILinuxPackages packages, Lin
         {
             lock (gate) keys?.Authorize(snapshot!, client!, request.Action);
             var inventory = await packages.Inventory(ct);
-            lock (gate) return reply with { Inventory = inventory, Busy = busy, Upgrading = upgrading, Scheduled = RestartPending(reply.Boot) };
+            lock (gate) return reply with { Inventory = inventory, Busy = busy, Upgrading = upgrading,
+                Scheduled = RestartPending(reply.Boot), AptSafety = true, InitrdRepair = true };
         }
         FileStream lease;
         lock (gate)
@@ -107,6 +108,17 @@ internal sealed class LinuxWorker(string directory, ILinuxPackages packages, Lin
                 await upgrade.Receive(channel, request, reply, ct);
                 lock (gate) upgrading = true;
                 return reply with { Upgrading = true, Busy = true };
+            }
+            if (request.Action is "apt-check" or "apt-configure" or "apt-repair-initrd")
+            {
+                var health = await packages.CheckApt(request.Action switch
+                {
+                    "apt-configure" => AptAction.Configure,
+                    "apt-repair-initrd" => AptAction.RepairInitrd,
+                    _ => AptAction.Check
+                }, Diagnostic, ct);
+                log.Write(health.Report);
+                return reply with { Health = health };
             }
             if (request.Action == "preview")
             {

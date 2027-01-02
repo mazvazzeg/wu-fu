@@ -238,6 +238,7 @@ internal static class SshTests
             !apt.InstallCommand(selected).Contains("libc6"), "APT transaction pins package and version and excludes holds");
         var dnfScan = await dnf.Scan(Query, true, _ => { }, default);
         check(dnf.InstallCommand(dnfScan.Offers).EndsWith(" upgrade kernel-1:2.0-1.x86_64") &&
+            !dnf.InstallCommand(dnfScan.Offers).Contains("Status-Fd") && !dnf5.InstallCommand(dnfScan.Offers).Contains("Status-Fd") &&
             dnf5.InstallCommand(dnfScan.Offers).Contains("/usr/bin/dnf5 "), "DNF uses exact version and architecture");
         foreach (var invalid in new[] { "-h", "../pkg", "name;echo", "a*b", "bad name", "pkg\nsudo" })
         {
@@ -446,6 +447,7 @@ internal static class SshTests
             {
                 var result = await SshProvider.Scan(target, (_, _) => { }, default, store, queue.ConfirmAsync);
                 if (result is not PackageScan packages || packages.Provider != provider || packages.CachedIndex != cached ||
+                    (provider == "APT" ? packages.Health is not { Problem: null } : packages.Health != null) ||
                     packages.Offers.Single().Name != (provider == "APT" ? "curl" : "openssl"))
                     throw new Exception("Unexpected package scan result");
                 if (provider == "APT" && (packages.KeptBack.Count != 1 || !packages.Offers.Single().Details.Contains("remove obsolete-lib:amd64")))
@@ -494,7 +496,28 @@ internal static class SshTests
                 if (!recovered.SuccessfulPass(ids)) throw new Exception("Recovery did not verify installed versions");
                 if (reboot)
                 {
+                    await Test(target, "DPKG + INITRD", false);
+                    var broken = await SshProvider.Scan(target, (_, _) => { }, default, store);
+                    if (broken is not PackageScan { Offers.Length: 0, Health.Pending: true, Warning: { } warning } ||
+                        !warning.Contains("initramfs-tools") || !warning.Contains("initrd.img-6.1.0-61"))
+                        throw new Exception("SSH scan hid a broken installation");
+                    Console.WriteLine("PASS  SSH assessment and empty package scan flag pre-existing dpkg and initrd issues");
                     BootMarker? boot = null;
+                    try
+                    {
+                        await SshProvider.Restart(target, new(1, 1, 1), result, false, true,
+                            _ => { }, default, null, b => boot = b, _ => { }, store);
+                        throw new Exception("Unsafe SSH reboot was allowed");
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("initrd.img-6.1.0-61") && boot == null) { }
+                    var health = await SshProvider.CheckApt(target, AptAction.Check, _ => { }, default, store);
+                    var repair = new List<string>();
+                    if (!health.Pending || !(await SshProvider.CheckApt(target, AptAction.Configure, repair.Add, default, store)).CanRepairInitrd ||
+                        (await SshProvider.CheckApt(target, AptAction.RepairInitrd, repair.Add, default, store)).Problem != null ||
+                        !repair.Any(s => s.Contains("Generating /boot/initrd.img-6.1.0-61")) ||
+                        !repair.Any(s => s.Contains("Updating GRUB")))
+                        throw new Exception("SSH package recovery failed");
+                    Console.WriteLine("PASS  SSH blocked unsafe restart, configured dpkg, repaired initrd separately and rechecked");
                     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     var verified = await SshProvider.Restart(target, new(1, 1, 1), result, false, false,
                         _ => { }, limit.Token, null, b => boot = b, _ => { }, store);

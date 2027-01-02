@@ -3,7 +3,8 @@ namespace WuFu.Native;
 internal enum SelectionCommand { None, Save, Load }
 
 internal sealed record MenuItem(string Label, ConsoleKey Key, bool Shift = false, PlanCommand Plan = PlanCommand.None,
-    string? Shortcut = null, bool Reports = false, SelectionCommand Selection = SelectionCommand.None, Target? LogHost = null)
+    string? Shortcut = null, bool Reports = false, SelectionCommand Selection = SelectionCommand.None,
+    Target? LogHost = null, Target? AptHost = null)
 {
     internal ConsoleKeyInfo Input => new('\0', Key, Shift, false, false);
     internal string Hint => Shortcut ?? (Key switch

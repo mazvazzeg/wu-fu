@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.2.13
+
+- Keep stderr available to Debian package scripts during APT installations
+  over SSH and the Linux RDA. Track progress on a separate descriptor.
+- Audit dpkg and check initrd files during assessment, scan and installation.
+  Flag problems in the host tree, update review and logs even when no updates
+  are pending. Block unsafe restarts and log recognized package script failures.
+- Use [F2 → Check / repair dpkg or initrd](docs/ssh.md#check-and-repair-dpkg-and-initrd)
+  to finish pending configuration or separately repair missing initrd images
+  and broken links on one host. WU-FU refreshes GRUB and rechecks health
+  without rebooting. Upgrade paired Linux agents with **P** first.
+
 ## 0.2.12
 
 Build 113 brings Linux updates to the Windows x64 controller. This is the first

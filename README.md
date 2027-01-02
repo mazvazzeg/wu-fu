@@ -6,7 +6,7 @@ WU-FU is a terminal application for managing Windows and Linux updates from one 
 
 You can install updates on several computers at once while restarting them one at a time. After a domain controller restarts, WU-FU checks that the directory, DNS and replication are working before moving on.
 
-**0.2.12** · Windows x64 controller · Windows x64 and Linux x64 agents · [GPL-3.0-only](LICENSE)
+**0.2.13** · Windows x64 controller · Windows x64 and Linux x64 agents · [GPL-3.0-only](LICENSE)
 
 [Verify the download](#verify-the-download) · [First session](docs/getting-started.md) · [Configuration](wu-fu.conf.SAMPLE) · [Release notes](CHANGELOG.md) · [Build from source](CONTRIBUTING.md)
 
@@ -26,7 +26,7 @@ The controller and both agents are self-contained **.NET 10** builds. The contro
 
 ### Which Windows versions can I use?
 
-These are the intended Windows targets for WU-FU 0.2.12. Try one representative machine before rolling out to a group.
+These are the intended Windows targets for WU-FU 0.2.13. Try one representative machine before rolling out to a group.
 
 | Windows version (x64) | Install RDA from controller | Install RDA on target | Run WU-FU locally |
 | --- | --- | --- | --- |

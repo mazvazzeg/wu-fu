@@ -1,4 +1,4 @@
-# WU-FU 0.2.12 | Windows x64 controller | Windows and Linux x64 agents
+# WU-FU 0.2.13 | Windows x64 controller | Windows and Linux x64 agents
 # Copy to wu-fu.conf beside wu-fu.exe. With these defaults, startup is idle.
 # Press D for discovery or configure an inventory at the end of this file.
 [global]

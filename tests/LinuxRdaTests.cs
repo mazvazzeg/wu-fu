@@ -14,6 +14,7 @@ internal static class LinuxRdaTests
         internal int Calls;
         internal LinuxPolicy LastPolicy;
         internal int Restarts;
+        internal AptHealth Health = new(false, null);
         internal TaskCompletionSource Completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<LinuxAssessment> Inventory(CancellationToken ct) => Task.FromResult(
             LinuxAssessment.Parse("Linux\nDebian GNU/Linux 12\n6.1\nx86_64\n30\n0\napt-get\ndebian\n12\n12.12\nsystemd-glibc\n"));
@@ -24,13 +25,106 @@ internal static class LinuxRdaTests
             if (preview) return new("APT", [], false, true, Removals: ["obsolete-lib"]);
             if (policy.PartialRepositories) diagnostic("Repository warning | mirror.invalid - Repository DNS lookup failed.");
             if (selection == null) return new("APT", [new("example", "amd64", "1", "2", "main", KeptReason: "Unmet dependency on systemd.")], true, true,
-                PartialRepositories: policy.PartialRepositories);
+                PartialRepositories: policy.PartialRepositories, Health: Health);
             Interlocked.Increment(ref Calls);
             progress("Install test | phase 50% | overall 75%");
             await Completed.Task.WaitAsync(ct);
             return new("APT", [], true, true, selection.Select(p => new PackageResult(p, true)).ToArray());
         }
         public Task Restart(CancellationToken ct) { Restarts++; return Task.CompletedTask; }
+        public Task<AptHealth> CheckApt(AptAction action, Action<string> diagnostic, CancellationToken ct) =>
+            Task.FromResult(Health);
+    }
+
+    private static async Task AptRecovery(Action<bool, string> check)
+    {
+        int installs = 0, repairs = 0, restarts = 0, imageRepairs = 0;
+        const string pending = "#audit\n#pending initramfs-tools\n#missing 6.1.0-61-amd64\n#broken\n#end";
+        string state = pending;
+        var log = new List<string>();
+        var packages = new LinuxPackages((path, args, output, error, ct) =>
+        {
+            if (path == "/usr/bin/apt-get" && args.Contains("--simulate")) return Task.FromResult(0);
+            string script = args[1];
+            if (script == LinuxCommands.Inventory.Replace("\r", ""))
+                output("Linux\nDebian GNU/Linux 12\n6.1\nx86_64\n30\n0\napt-get\ndebian\n12\n12.8\nsystemd-glibc");
+            else if (script == LinuxCommands.Apt.Replace("\r", ""))
+                output(installs == 0 ? "#offers\nlinux-image-amd64/stable 2 amd64 [upgradable from: 1]\n#end" : "#offers\n#end");
+            else if (script == LinuxCommands.AptInstall)
+            {
+                installs++;
+                check(args.Contains("APT::Status-Fd=3") && script.Contains("3>&2") && args[^1] == "linux-image-amd64:amd64=2",
+                    "APT uses an independent status descriptor and exact version");
+                error("pmerror:linux-image-6.1.0-61-amd64:91.9:installed linux-image-6.1.0-61-amd64 package post-installation script subprocess returned error exit status 1");
+                error("run-parts: /etc/kernel/postinst.d/initramfs-tools exited with return code 1");
+                error("private-output token=secret");
+            }
+            else if (script == LinuxCommands.DpkgInventory.Replace("\r", "")) output("linux-image-amd64|amd64|2|installed\n#end");
+            else if (script == AptHealth.Probe) output(state);
+            else if (script == LinuxCommands.Configure)
+            {
+                repairs++;
+                state = "#end";
+                output("update-initramfs: Generating /boot/initrd.img-6.1.0-61-amd64");
+            }
+            else if (script == InitrdRepair.Script)
+            {
+                imageRepairs++;
+                state = imageRepairs == 1 ? "#grub\n#end" : "#end";
+                if (imageRepairs == 1) { error("wu-fu-initrd: grub"); return Task.FromResult(1); }
+            }
+            else if (script == "/usr/sbin/shutdown -r +1") restarts++;
+            else if (script != LinuxCommands.RefreshWithDiagnostics) throw new Exception("Unexpected recovery command");
+            return Task.FromResult(0);
+        });
+        var scanned = await packages.Run(null, log.Add, log.Add, default);
+        check(scanned.Health is { Pending: true, Flag: "DPKG + INITRD" } && scanned.Offers.Length == 1 &&
+            log.Any(s => s.Contains("DPKG + INITRD") && s.Contains("6.1.0-61")) && installs == 0 && repairs == 0,
+            "RDA scan logs a pre-existing dpkg and initrd fault while preserving available updates");
+        var result = await packages.Run([LinuxPackage.Id("APT", "linux-image-amd64", "amd64", "2")],
+            log.Add, log.Add, default);
+        check(result.Packages is [{ Installed: true }] && result.Error?.Contains("initrd.img-6.1.0-61") == true &&
+            log.Any(s => s.Contains("post-installation script exited 1")) && log.Any(s => s.Contains("initramfs-tools exited")) &&
+            !log.Any(s => s.Contains("private-output")), "APT audit blocks a verified selection with a failed kernel dependency and logs safe details");
+        foreach (var problem in new[] { "#broken\n#end", "#missing 6.1\n#end", "#audit\n#end", "#pending dbus\n#end", "truncated" })
+        {
+            state = problem;
+            var empty = await packages.Run(null, log.Add, log.Add, default);
+            check(empty.Health?.Problem != null && empty.Offers.Length == 0 && log.Contains(empty.Health.Report),
+                $"RDA flags {empty.Health?.Flag} even when the update list is empty");
+            try { await packages.Restart(default); throw new Exception("Unsafe reboot allowed"); }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException) { }
+        }
+        state = pending;
+        check((await packages.CheckApt(AptAction.Check, log.Add, default)).Pending && restarts == 0 && repairs == 0,
+            "RDA blocks unsafe restarts and check alone makes no changes");
+        check((await packages.CheckApt(AptAction.Configure, log.Add, default)).Problem == null && repairs == 1 && installs == 1,
+            "dpkg recovery configures once and verifies without replaying APT");
+        try { await packages.CheckApt(AptAction.Configure, log.Add, default); throw new Exception("Unneeded recovery ran"); }
+        catch (InvalidOperationException) { }
+        foreach (var blocked in new[] { pending, "#audit\n#broken /initrd.img\n#end", "#end" })
+        {
+            state = blocked;
+            try { await packages.CheckApt(AptAction.RepairInitrd, log.Add, default); throw new Exception("Unsafe recovery ran"); }
+            catch (InvalidOperationException) { }
+        }
+        state = "#missing 6.1.0-61-amd64\n#broken /boot/initrd.img\n#end";
+        check((await packages.CheckApt(AptAction.Check, log.Add, default)).CanRepairInitrd && imageRepairs == 0,
+            "RDA allows separate initrd repair only when dpkg is clean and boot files need attention");
+        try { await packages.CheckApt(AptAction.RepairInitrd, log.Add, default); throw new Exception("Failed GRUB ignored"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("GRUB refresh pending")) { }
+        try { await packages.Restart(default); throw new Exception("GRUB failure allowed reboot"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("GRUB refresh pending")) { }
+        check((await packages.CheckApt(AptAction.RepairInitrd, log.Add, default)).Problem == null && imageRepairs == 2 &&
+            repairs == 1 && restarts == 0 && log.Any(s => s.Contains("GRUB refresh failed")),
+            "RDA retries GRUB and rechecks boot health without configuring dpkg or rebooting");
+        await packages.Restart(default);
+        check((await packages.Run(null, log.Add, log.Add, default)).Health is { Problem: null },
+            "Clean rescan clears previous dpkg and initrd issues");
+        check(restarts == 1 && repairs == 1, "RDA rechecks safety and only permits a restart after recovery");
+        check(!new LinuxRequest("apt-repair-initrd", Always: true).Valid && !new LinuxRequest("apt-repair-initrd", Updates: []).Valid &&
+            !new LinuxRequest("apt-configure", Always: true).Valid && !new LinuxRequest("apt-check", Guid.NewGuid()).Valid,
+            "APT maintenance accepts no caller-supplied arguments");
     }
 
     private static async Task FailedApt(Action<bool, string> check)
@@ -40,7 +134,7 @@ internal static class LinuxRdaTests
         var packages = new LinuxPackages((path, args, output, error, ct) =>
         {
             if (path == "/usr/bin/apt-get" && args.Contains("--simulate")) return Task.FromResult(0);
-            if (path == "/usr/bin/env" && args.Contains("/usr/bin/apt-get"))
+            if (path == "/bin/sh" && args[1] == LinuxCommands.AptInstall)
             {
                 attempts++;
                 error("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 4321");
@@ -55,6 +149,7 @@ internal static class LinuxRdaTests
                 foreach (var name in names) output($"{name}/stable 2 amd64 [upgradable from: 1]");
                 output("#end");
             }
+            else if (script == AptHealth.Probe) output("#end");
             else if (script == LinuxCommands.DpkgInventory.Replace("\r", ""))
             {
                 foreach (var name in names) output($"{name}|amd64|1|installed");
@@ -100,11 +195,13 @@ internal static class LinuxRdaTests
                         return Task.FromResult(0);
                     }
                     installs++;
-                    check(path == "/bin/sh" && args.Contains("--no-remove") != remove && args.Contains("--only-upgrade") &&
+                    check(path == "/bin/sh" && args.Contains("APT::Status-Fd=3") && script.Contains("3>&2") &&
+                        args.Contains("--no-remove") != remove && args.Contains("--only-upgrade") &&
                         args[^1] == "example:amd64=2" && !args.Any(a => a.StartsWith("--allow-")) &&
                         !script.Contains("example:amd64") && script.Contains("Dir::State::lists="),
                         "partial APT install uses isolated indexes and explicit removal consent " + remove);
                 }
+                else if (script == AptHealth.Probe) output("#end");
                 else if (script == LinuxCommands.DpkgInventory.Replace("\r", "")) output("example|amd64|2|installed\n#end");
                 else throw new Exception("Unexpected command in partial installation");
                 return Task.FromResult(0);
@@ -161,7 +258,8 @@ internal static class LinuxRdaTests
                     }
                     else foreach (var p in offers.Skip(1)) output($"Inst {p.Name} [1] (2 Debian [amd64])");
                 }
-                else if (path == "/usr/bin/env")
+                else if (args[1] == AptHealth.Probe) output("#end");
+                else if (path == "/bin/sh" && args[1] == LinuxCommands.AptInstall)
                 {
                     installs++;
                     check(args.Contains("--no-remove") && args.TakeLast(3).SequenceEqual(
@@ -228,6 +326,7 @@ internal static class LinuxRdaTests
                 output("Linux\nDebian GNU/Linux 12\n6.1\nx86_64\n30\n0\napt-get\ndebian\n12\n12.12\nsystemd-glibc");
                 return Task.FromResult(0);
             }
+            if (args[1] == AptHealth.Probe) { output("#end"); return Task.FromResult(0); }
             if (args[1] != LinuxCommands.RefreshWithDiagnostics) throw new Exception("Scan continued after refresh failure");
             output("Hit:1 https://notlogged.invalid stable InRelease");
             output("Err:2 https://user:private@mirror.invalid:8443/debian bookworm InRelease");
@@ -275,6 +374,7 @@ internal static class LinuxRdaTests
     internal static async Task Run(X509Certificate2 certificate, X509Certificate2 owner, Action<bool, string> check)
     {
         TestSetup(check);
+        await AptRecovery(check);
         await FailedApt(check);
         await FailedRefresh(check);
         await PartialInstall(check);
@@ -345,6 +445,10 @@ internal static class LinuxRdaTests
         try
         {
             var hello = await client.Call(new("hello"), ct);
+            check(hello.InitrdRepair && LinuxClient.NeedsAudit(hello) && (await client.CheckApt(AptAction.Check, ct)).Problem == null,
+                "Pinned Linux RDA advertises APT safety and serves dpkg health");
+            try { LinuxClient.NeedsAudit(hello with { AptSafety = false }); throw new Exception("Legacy APT agent allowed"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Press P")) { }
             check((await client.Call(new(AgentLog.Previous), ct)).Log?.Length == AgentLog.Limit &&
                 !new LinuxRequest(AgentLog.Current, Always: true).Valid && !new LinuxRequest("read-log/identity.json").Valid,
                 "Linux RDA serves a full rotated log over pinned TLS and accepts only fixed log actions");
@@ -393,6 +497,23 @@ internal static class LinuxRdaTests
             check(scan.Result?.Offers.Single().KeptReason == "Unmet dependency on systemd.",
                 "Linux RDA scan carries the kept-back reason over mutual TLS");
             check(scan.Result is { Offers.Length: 1, Reboot: true }, "Linux RDA scan returns pending package and reboot");
+            packages.Health = AptHealth.Parse("#audit\n#pending initramfs-tools\n#missing 6.1.0-61-amd64\n#end");
+            var assessment = await client.CheckApt(AptAction.Check, ct);
+            var unhealthy = LinuxClient.ConvertResult(await client.Call(new("scan"), ct), new());
+            var issueRow = new Row(host, unhealthy.Summary + " | " + unhealthy.Warning, Result: unhealthy, Done: true,
+                Failed: unhealthy.Warning != null);
+            var selection = new ReviewSelection([host]);
+            selection.Update(issueRow);
+            var (label, color) = Dashboard.HostStatus(host, issueRow);
+            check(assessment == packages.Health && unhealthy.Health == assessment &&
+                color == ConsoleColor.Red && label.StartsWith("DPKG + INITRD | 1 pending") &&
+                selection.Summary().Issues == 1 && Dashboard.HostDetails(host, issueRow).Contains("initramfs-tools") &&
+                UpdateLog.Entry(issueRow, null).Contains("/boot/initrd.img-6.1.0-61-amd64") &&
+                !new UpdateReview(issueRow).CanQueue,
+                "RDA assessment and scan carry APT faults over TLS to the tree, issue count, F3, review and logs");
+            packages.Health = new(false, null);
+            check(LinuxClient.ConvertResult(await client.Call(new("scan"), ct), new()).Warning == null,
+                "Healthy Linux RDA scan clears APT warning");
             PatchId[] ids = [LinuxPackage.Id("APT", "example", "amd64", "2")];
             var op = Guid.NewGuid();
             var policy = new LinuxPolicy(true, true);

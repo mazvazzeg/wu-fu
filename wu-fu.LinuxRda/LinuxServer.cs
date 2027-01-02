@@ -41,7 +41,7 @@ internal sealed class LinuxServer(LinuxKeys keys, LinuxWorker worker)
             // A proposed key can prove possession, but cannot query or run work.
             var clientPin = Protocol.Pin(tls.RemoteCertificate!);
             if (clientPin != snapshot.Owner && request.Action != "activate-rotation") return;
-            lifetime.CancelAfter(TimeSpan.FromMinutes(12));
+            lifetime.CancelAfter(TimeSpan.FromMinutes(request.Action is "apt-configure" or "apt-repair-initrd" ? 105 : 12));
             LinuxResponse response;
             try { response = await worker.Handle(request, ct, keys, snapshot, clientPin, tls); }
             catch (Exception ex)

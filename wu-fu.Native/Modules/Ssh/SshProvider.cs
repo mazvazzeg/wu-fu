@@ -133,15 +133,19 @@ internal static partial class SshProvider
                     elevationPassword, trusted, report, limit.Token);
                 return new(Readiness.Scan, "Linux RDA installed");
             }
-            if (!scan)
-                return new(provider == null ? Readiness.Assessed : Readiness.Scan,
-                    $"SSH OK | {provider?.Name ?? "No APT or DNF"} | {info.Privilege}" +
-                    (info.Deployable && provider != null ? " | P Linux RDA" : ""));
-            if (provider == null) return new(Readiness.Issue, "No supported package manager. Expected APT or DNF.");
+            if (provider == null) return scan ? new(Readiness.Issue, "No supported package manager. Expected APT or DNF.")
+                : new(Readiness.Assessed, $"SSH OK | No APT or DNF | {info.Privilege}");
             var session = new PackageSession(client, provider, root ? "root" : ssh.Elevation,
                 elevationPassword, message => report(message, "SSH"), policy, host);
             limit.CancelAfter(operation == null ? TimeSpan.FromMinutes(policy.PartialRepositories ? 12 : 6) : TimeSpan.FromHours(2));
-            var packages = operation == null ? await session.Scan(limit.Token) : await operation(session, limit.Token);
+            if (!scan)
+            {
+                var health = provider is AptProvider ? await session.Inspect(limit.Token) : null;
+                if (health?.Problem != null) return new(Readiness.Issue, health.Report);
+                return new(Readiness.Scan, $"SSH OK | {provider.Name} | {info.Privilege}" +
+                    (info.Deployable ? " | P Linux RDA" : ""));
+            }
+            var packages = operation == null ? await session.Scan(limit.Token, inspect: true) : await operation(session, limit.Token);
             return new(Readiness.Scan, packages.Summary, packages);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

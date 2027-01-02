@@ -21,7 +21,7 @@ internal sealed record LinuxRequest(string Action, Guid Operation = default, Pat
           (Action == "prepare-rda" ? Months is >= 1 and <= 120 : Months == 0)
         : Pin == null && Months == 0 && Action switch
     {
-        "hello" or "scan" or AgentLog.Current or AgentLog.Previous =>
+        "hello" or "scan" or "apt-check" or "apt-configure" or "apt-repair-initrd" or AgentLog.Current or AgentLog.Previous =>
             Operation == Guid.Empty && Updates == null && Boot == Guid.Empty && !Always,
         "install" or "result" or "preview" => (Operation == Guid.Empty) == (Action == "preview") && Boot == Guid.Empty && !Always &&
             Updates is { Length: > 0 and <= BatchLimit } &&
@@ -34,17 +34,17 @@ internal sealed record LinuxRequest(string Action, Guid Operation = default, Pat
 
 internal sealed record LinuxResult(string Provider, LinuxPackage[] Offers, bool Reboot, bool Known,
     PackageResult[]? Packages = null, string? Error = null, bool PartialRepositories = false, string[]? Removals = null,
-    bool KeptUnknown = false)
+    bool KeptUnknown = false, AptHealth? Health = null)
 {
     internal static LinuxResult From(PackageScan scan) =>
         new(scan.Provider, scan.Offers, scan.RebootMarker, scan.RebootKnown, PartialRepositories: scan.PartialRepositories,
-            KeptUnknown: scan.KeptUnknown);
+            KeptUnknown: scan.KeptUnknown, Health: scan.Health);
 }
 
 internal sealed record LinuxResponse(string Version, Guid Boot, LinuxAssessment? Inventory = null,
     LinuxResult? Result = null, string? Error = null, string? Progress = null, bool Busy = false,
     Guid Operation = default, bool Scheduled = false, bool Upgrading = false, string? Pin = null, byte[]? Log = null,
-    string[]? RepositoryIssues = null)
+    string[]? RepositoryIssues = null, AptHealth? Health = null, bool AptSafety = false, bool InitrdRepair = false)
 {
     [JsonIgnore] internal DateTime PeerExpiryUtc { get; init; }
 }

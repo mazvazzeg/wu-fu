@@ -11,6 +11,7 @@ internal interface ILinuxPackages
     Task<LinuxResult> Run(PatchId[]? selection, Action<string> progress, Action<string> diagnostic, CancellationToken ct,
         LinuxPolicy policy = default, bool preview = false, string[]? approved = null);
     Task Restart(CancellationToken ct);
+    Task<AptHealth> CheckApt(AptAction action, Action<string> diagnostic, CancellationToken ct);
 }
 
 internal delegate Task<int> PackageCommand(string path, string[] arguments, Action<string> stdout,
@@ -24,8 +25,35 @@ internal sealed class LinuxPackages(PackageCommand? run = null) : ILinuxPackages
     public async Task<LinuxAssessment> Inventory(CancellationToken ct) =>
         LinuxAssessment.Parse(await Query(LinuxCommands.Inventory, ct)) with { Privilege = "Linux RDA (root)" };
 
-    public async Task Restart(CancellationToken ct) =>
+    public async Task Restart(CancellationToken ct)
+    {
+        var provider = PackageProviders.Detect((await Inventory(ct)).Packages)
+            ?? throw new InvalidOperationException("Cannot verify package manager before restart.");
+        if (provider is AptProvider) (await Audit(ct)).RequireSafe();
         _ = await Query("/usr/sbin/shutdown -r +1", ct);
+    }
+
+    private async Task<AptHealth> Audit(CancellationToken ct) =>
+        AptHealth.Parse(await Query(AptHealth.Probe, ct, stage: "dpkg audit"));
+
+    public async Task<AptHealth> CheckApt(AptAction action, Action<string> diagnostic, CancellationToken ct)
+    {
+        if (PackageProviders.Detect((await Inventory(ct)).Packages) is not AptProvider)
+            throw new InvalidOperationException("This host does not use APT.");
+        var before = await Audit(ct);
+        if (action == AptAction.Check) return before;
+        var (label, script) = before.Recovery(action);
+        ct.ThrowIfCancellationRequested();
+        // Once accepted, finish under the worker's transaction lease even if
+        // the connection vanishes. Never automatically repeat a repair.
+        var errors = new PackageDiagnostics(diagnostic);
+        void Read(string line) { lock (errors) errors.Read(line); }
+        int exit = await execute("/bin/sh", ["-c", script], Read, Read, CancellationToken.None);
+        diagnostic($"{label} exited {exit}");
+        var after = await Audit(CancellationToken.None);
+        if (exit != 0) throw new InvalidOperationException($"{label} failed ({exit}). {errors.Hint} {after.Problem}".TrimEnd());
+        return after;
+    }
 
     public async Task<LinuxResult> Run(PatchId[]? selection, Action<string> progress, Action<string> diagnostic, CancellationToken ct,
         LinuxPolicy policy = default, bool preview = false, string[]? approved = null)
@@ -36,8 +64,13 @@ internal sealed class LinuxPackages(PackageCommand? run = null) : ILinuxPackages
             (q, token) => Query(q == PackageQuery.RefreshApt ? LinuxCommands.RefreshWithDiagnostics : LinuxCommands.QueryFor(q),
                 token, diagnostic, q == PackageQuery.RefreshApt ? "APT index refresh" : provider.Name + " package listing"),
             true, policy, progress, ct);
+        if (selection == null)
+        {
+            if (provider is not AptProvider) return LinuxResult.From(await Scan());
+            var health = await AptHealth.Inspect(() => Audit(ct), diagnostic);
+            return LinuxResult.From(await health.ScanWithHealth(Scan));
+        }
         var scan = await Scan();
-        if (selection == null) return LinuxResult.From(scan);
 
         var selected = PackageInstall.Resolve(scan, selection);
         bool partial = scan.PartialRepositories;
@@ -88,10 +121,18 @@ internal sealed class LinuxPackages(PackageCommand? run = null) : ILinuxPackages
                 errors.Read(line);
             }
         }
-        int exit = partial && provider is AptProvider
-            ? await execute("/bin/sh", ["-c", LinuxCommands.PartialAptInstall, "wu-fu", .. PackageInstall.AptArguments(words)], Read, Read, ct)
+        int exit = provider is AptProvider
+            ? await execute("/bin/sh", ["-c", partial ? LinuxCommands.PartialAptInstall : LinuxCommands.AptInstall,
+                "wu-fu", .. PackageInstall.AptArguments(words)], Read, Read, ct)
             : await execute(words[0], words[1..], Read, Read, ct);
         diagnostic($"{provider.Name} exited {exit}");
+        string? unsafeBoot = null;
+        if (provider is AptProvider)
+        {
+            try { unsafeBoot = (await Audit(ct)).Problem; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { unsafeBoot = AptHealth.Unavailable; }
+            diagnostic(unsafeBoot ?? AptHealth.Healthy);
+        }
         progress($"{provider.Name} | Verifying installed versions");
         string inventory = await Query(provider.Name == "APT" ? LinuxCommands.DpkgInventory : LinuxCommands.RpmInventory,
             ct, diagnostic, provider.Name + " version verification");
@@ -101,6 +142,7 @@ internal sealed class LinuxPackages(PackageCommand? run = null) : ILinuxPackages
             diagnostic($"{(packages[i].Installed ? "Verified" : "NOT verified")} {selected[i].Name}:{selected[i].Architecture}={selected[i].Candidate}");
         string? failure = exit != 0 || count != selected.Length
             ? $"{provider.Name} exited {exit}. Verified {count}/{selected.Length} versions. {errors.Hint}" : null;
+        if (unsafeBoot != null) failure = (unsafeBoot + " " + failure).Trim();
         try { scan = await Scan(); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

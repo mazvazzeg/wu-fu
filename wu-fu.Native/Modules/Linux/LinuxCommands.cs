@@ -163,9 +163,14 @@ internal static class LinuxCommands
         isolated apt -o APT::Color=0 list --upgradable || exit 1
         simulate() { isolated /usr/bin/apt-get --simulate -q -o APT::Color=0 "$@"; }
         """ + "\n" + AptDecisions;
-    // Pass only the validated apt-get arguments as positional parameters.
+    // APT sets FD_CLOEXEC on its progress fd before exec'ing dpkg. Give it a
+    // duplicate of stderr so fd 2 stays open for maintainer scripts. Only
+    // validated apt-get arguments are passed as positional parameters.
+    private const string AptEnvironment = "export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a\n";
+    internal const string AptInstall = AptEnvironment + "exec /usr/bin/apt-get \"$@\" 3>&2 </dev/null";
     internal static readonly string PartialAptInstall = (IsolatedApt +
-        "\nexport DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a\nisolated /usr/bin/apt-get \"$@\"").Replace("\r", "");
+        "\n" + AptEnvironment + "isolated /usr/bin/apt-get \"$@\" 3>&2 </dev/null").Replace("\r", "");
+    internal const string Configure = AptEnvironment + "exec /usr/bin/dpkg --force-confold --configure -a </dev/null";
 
     private const string Rpm = """
         export LC_ALL=C

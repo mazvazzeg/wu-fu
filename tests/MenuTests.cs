@@ -127,6 +127,13 @@ internal static class MenuTests
         var pairedLinux = new Target("paired.invalid", "192.0.2.1", false, []) { Ssh = new(), LinuxEnrolled = true };
         var directLinux = new Target("direct.invalid", "192.0.2.2", false, []) { Ssh = new() };
         var logTree = new ReviewSelection([pairedLinux, directLinux]);
+        var aptHost = directLinux with { Linux = new("Debian", "6.1", "x86_64", TimeSpan.Zero, "apt-get", "Root") };
+        var aptTree = new ReviewSelection([aptHost]);
+        check(Open(aptTree).Available().Single(i => i.AptHost != null).AptHost == aptHost &&
+            Open(aptTree, new UpdateReview(new Row(aptHost, Result: new([], false)))).Available().Any(i => i.AptHost == aptHost) &&
+            !Open(aptTree, activeRows: [Row.Queued(aptHost)]).Available().Any(i => i.AptHost != null) &&
+            !Open(logTree).Available().Any(i => i.AptHost != null),
+            "F2 offers a focused dpkg check from the idle APT tree and update review only");
         var linuxA = pairedLinux with { Credential = "ssh", Custom = true };
         var linuxB = directLinux with { Credential = "ssh", Custom = true };
         var linuxTree = new ReviewSelection([linuxA, linuxB]);

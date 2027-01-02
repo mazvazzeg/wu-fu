@@ -150,6 +150,7 @@ internal sealed class UpdateReview(Row initial)
                 (!HasMarks && CanQueue ? "   Using highlight" : ""), ConsoleColor.Cyan, true);
             Line(queue.Summary(w), queue.Color);
             Wrap($" {Host.Label}   {Host.Linux?.ShortName}   {linux.Summary}", ConsoleColor.White);
+            if (linux.Health?.Problem != null) Wrap(" " + linux.Health.Report, ConsoleColor.Red);
             if (linux.PartialRepositories) Wrap(" " + PackageScan.RepositoryWarning, ConsoleColor.Yellow);
             if (linux.KeptUnknown) Wrap(" " + PackageScan.KeptWarning, ConsoleColor.Yellow);
             if (Host.RepositoryIssues.Length > 0) Wrap(" " + Host.RepositoryIssues[0] +

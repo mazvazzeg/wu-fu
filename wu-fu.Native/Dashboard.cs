@@ -216,6 +216,8 @@ internal static partial class Dashboard
                 {
                     lock (gate)
                     {
+                        if (state == AptHealth.Healthy && action is TreeAction.Assess or TreeAction.Scan &&
+                            loggedIssues.Add(state) && !writeLog(row with { State = state }, null)) logFailed = true;
                         if (result is PackageScan packages)
                         {
                             foreach (var p in packages.Offers.Where(p => p.KeptReason != null))
@@ -1263,6 +1265,20 @@ internal static partial class Dashboard
                                 }
                             }
                             var command = await menu.ShowAsync(Background, ct, inputKey.Key == ConsoleKey.F2, OpenChild, ApplyState);
+                            if (menu.OpenApt is { } aptHost)
+                            {
+                                void ReportApt(string message)
+                                {
+                                    if (!writeLog(new Row(aptHost, Clean(message), aptHost.AgentLabel()), null)) logFailed = true;
+                                }
+                                if (await AptRecovery.Show(aptHost, options, ReportApt, ct))
+                                {
+                                    updates = null;
+                                    review.Update(aptHost, new Assessment(Readiness.Scan, "APT recovery attempted. Rescan.", aptHost.AgentLabel()));
+                                    Submit(TreeAction.Scan, [aptHost]);
+                                }
+                                continue;
+                            }
                             if (menu.OpenLog is { } logHost)
                             {
                                 await AgentLogView.Show(logHost, options.Port, ct);

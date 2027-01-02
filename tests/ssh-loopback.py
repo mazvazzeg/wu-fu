@@ -13,6 +13,9 @@ class Fixture(paramiko.ServerInterface):
     apt_installs = 0
     rpm_installs = 0
     reboots = 0
+    audits = 0
+    repairs = 0
+    image_repairs = 0
 
     def __init__(self):
         self.user = ""
@@ -59,6 +62,35 @@ class Fixture(paramiko.ServerInterface):
                 else:
                     channel.sendall(b"#offers\nListing...\ncurl/stable-security 8.0 amd64 [upgradable from: 7.0]\n#kept curl removal obsolete-lib:amd64\n#end\n")
                 success = True
+            elif b"/usr/sbin/update-grub" in command:
+                assert command.startswith(b"sudo -S -p '' -- /bin/sh -c ") and b"/usr/sbin/update-initramfs" in command
+                assert b"--configure" not in command and b"shutdown" not in command and Fixture.repairs == 1
+                with channel.makefile("rb") as stream:
+                    success = stream.readline(128) == b"lab-password\n"
+                Fixture.image_repairs += 1
+                channel.sendall(b"update-initramfs: Generating /boot/initrd.img-6.1.0-61-amd64\nwu-fu-initrd: refresh\n")
+            elif b"audit=$(/usr/bin/dpkg --audit 2>&1)" in command:
+                assert b"/boot/initrd.img-" in command and b"--configure" not in command
+                if command.startswith(b"export LC_ALL=C\n"):
+                    success = True
+                else:
+                    sudo = command.startswith(b"sudo -S -p '' -- /bin/sh -c ")
+                    assert sudo or command.startswith(b"su - root -c ")
+                    with channel.makefile("rb") as stream:
+                        success = stream.readline(128) == (b"lab-password\n" if sudo else b"root-test\n")
+                if Fixture.apt_installs:
+                    Fixture.audits += 1
+                if Fixture.audits >= 3 and not Fixture.repairs:
+                    channel.sendall(b"#audit\n#pending initramfs-tools\n#missing 6.1.0-61-amd64\n")
+                elif Fixture.repairs and not Fixture.image_repairs:
+                    channel.sendall(b"#missing 6.1.0-61-amd64\n#broken /initrd.img\n")
+                channel.sendall(b"#end\n")
+            elif b"exec /usr/bin/dpkg --force-confold --configure -a </dev/null" in command:
+                assert command.startswith(b"sudo -S -p '' -- /bin/sh -c ") and b"DEBIAN_FRONTEND=noninteractive" in command
+                with channel.makefile("rb") as stream:
+                    success = stream.readline(128) == b"lab-password\n"
+                Fixture.repairs += 1
+                channel.sendall(b"update-initramfs: Generating /boot/initrd.img-6.1.0-61-amd64\n")
             elif command.startswith(b"export LC_ALL=C\ndpkg-query") and Fixture.apt_installs:
                 channel.sendall(b"curl|amd64|8.0|installed\n#end\n")
                 success = True
@@ -111,7 +143,7 @@ class Fixture(paramiko.ServerInterface):
                 success = self.user == "key-user"
             elif command in (b"sudo -S -p '' -- /usr/bin/id -u", b"su - root -c '/usr/bin/id -u'",
                               b"sudo -S -p '' -- /usr/sbin/shutdown -r +1",
-                              b"sudo -S -p '' -- /usr/bin/env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a /usr/bin/apt-get -y -q -o APT::Status-Fd=2 -o Dpkg::Use-Pty=0 --no-remove --only-upgrade -o Dpkg::Options::=--force-confold install curl:amd64=8.0",
+                              b"sudo -S -p '' -- /bin/sh -c 'export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a\nexec /usr/bin/apt-get \"$@\" 3>&2 </dev/null' wu-fu -y -q -o APT::Status-Fd=3 -o Dpkg::Use-Pty=0 --no-remove --only-upgrade -o Dpkg::Options::=--force-confold install curl:amd64=8.0",
                               b"sudo -S -p '' -- /usr/bin/apt-get -qq -o APT::Update::Error-Mode=any update",
                               b"su - root -c '/usr/bin/apt-get -qq -o APT::Update::Error-Mode=any update'"):
                 with channel.makefile("rb") as stream:
@@ -167,7 +199,8 @@ def run():
             if test.returncode:
                 raise RuntimeError("SSH check failed")
     assert len(sessions) >= 5 and not any(s.logins for s in sessions[:4]) and sessions[4].logins
-    assert (Fixture.apt_installs, Fixture.rpm_installs, Fixture.reboots) == (1, 1, 1)
+    assert (Fixture.apt_installs, Fixture.rpm_installs, Fixture.reboots, Fixture.repairs) == (1, 1, 1, 1)
+    assert Fixture.image_repairs == 1
     print("PASS  authentication starts only on the pinned reconnect after explicit approval")
 
 

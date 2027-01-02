@@ -42,7 +42,8 @@ internal sealed class LinuxClient(Target host, int port, string pin, X509Certifi
                 limit.CancelAfter(TimeSpan.FromMinutes(10));
                 await payload.CopyToAsync(channel, limit.Token);
             }
-            limit.CancelAfter(request.Action is "scan" or "restart" or "preview" ? TimeSpan.FromMinutes(12) : TimeSpan.FromSeconds(30));
+            limit.CancelAfter(request.Action is "apt-configure" or "apt-repair-initrd" ? TimeSpan.FromMinutes(105) :
+                request.Action is "scan" or "restart" or "preview" or "apt-check" ? TimeSpan.FromMinutes(12) : TimeSpan.FromSeconds(30));
             var response = await Protocol.Read(channel, LinuxWire.Default.LinuxResponse, 16 * 1024 * 1024, limit.Token);
             if (response.Operation != request.Operation || !Version.TryParse(response.Version, out var version) || version.Revision < 0)
                 throw new InvalidDataException("Invalid Linux RDA reply.");
@@ -133,12 +134,24 @@ internal sealed class LinuxClient(Target host, int port, string pin, X509Certifi
         options.Renewals.Observe(host, hello);
         if (host.Outdated() && Version.Parse(hello.Version) < FirstBinLayout)
             return new(Readiness.Upgrade, Redeploy, hello.Version);
+        // A scan performs its own audit on the agent. Do not query dpkg
+        // from hello, which also runs during upgrades and live installs.
+        if (!upgrade && PackageProviders.Detect(hello.Inventory.Packages) is AptProvider)
+        {
+            if (!hello.AptSafety)
+                return new(Readiness.Upgrade, "APT health check unavailable. Press P to upgrade the RDA.", hello.Version);
+            if (hello.Busy || hello.Scheduled)
+                return new(Readiness.Issue, "APT CHECK DEFERRED | RDA busy or restarting. Reassess when idle.", hello.Version);
+            var health = await AptHealth.Inspect(() => client.CheckApt(AptAction.Check, ct), line => report(line, hello.Version));
+            if (health.Problem != null)
+                return new(Readiness.Issue, health.Report + (host.Outdated() ? " | P to upgrade" : ""), hello.Version);
+        }
         return new(host.Outdated() ? Readiness.Upgrade : Readiness.Scan,
             $"Linux RDA OK | {hello.Inventory.Packages}" + (hello.Busy ? " | busy" : "") +
             (host.Outdated() ? " | P to upgrade" : ""), hello.Version);
     }
 
-    private static PackageScan ConvertResult(LinuxResponse reply, UpdateRoute route)
+    internal static PackageScan ConvertResult(LinuxResponse reply, UpdateRoute route)
     {
         var data = reply.Result ?? throw new InvalidDataException("Missing Linux RDA result.");
         if (data.Provider is not ("APT" or "DNF" or "DNF5") || data.Offers == null)
@@ -150,7 +163,7 @@ internal sealed class LinuxClient(Target host, int port, string pin, X509Certifi
             Installed = data.Error == null && AptPreview.Completed(data.Packages),
             InstallBoot = data.Packages != null ? new(reply.Boot.ToString("D"), Guid.Empty) : null
         };
-        return scan.WithRoute(route);
+        return scan.WithHealth(data.Health).WithRoute(route);
     }
 
     internal static async Task<ScanResult> Scan(Target host, Options options, LinuxPairing pairing,
@@ -162,12 +175,33 @@ internal sealed class LinuxClient(Target host, int port, string pin, X509Certifi
         using var cert = Identity.Controller(false);
         var reply = await new LinuxClient(host, options.Port, pairing.Agent, cert).Call(
             new("scan", Policy: options.Route.Linux with { AptAllowRemovals = false }), ct);
+        if (reply.Result?.Health is { } health) report(health.Report, reply.Version);
         return ConvertResult(reply, options.Route);
     }
+
+    internal static bool NeedsAudit(LinuxResponse hello)
+    {
+        var provider = PackageProviders.Detect(hello.Inventory?.Packages ?? "")
+            ?? throw new InvalidDataException("Cannot verify Linux package manager.");
+        if (provider is not AptProvider) return false;
+        if (!hello.AptSafety) throw new InvalidOperationException("APT safety checks require Linux RDA 0.2.13 or newer. Press P to upgrade.");
+        return true;
+    }
+
+    internal async Task<AptHealth> CheckApt(AptAction action, CancellationToken ct) =>
+        (await Call(new(action switch
+        {
+            AptAction.Check => "apt-check",
+            AptAction.Configure => "apt-configure",
+            AptAction.RepairInitrd => "apt-repair-initrd",
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        }), ct)).Health
+            ?? throw new InvalidDataException(AptHealth.Unavailable);
 
     internal async Task<ScanResult> Install(UpdateRoute route, PatchId[] ids, Guid operation, bool reconnect,
         RetryOptions retry, Action<string> progress, CancellationToken ct)
     {
+        if (!reconnect) NeedsAudit(await Call(new("hello"), ct));
         var request = new LinuxRequest(reconnect ? "result" : "install", operation, ids, Policy: reconnect ? default : route.Linux,
             ApprovedRemovals: reconnect ? null : route.ApprovedRemovals);
         string? last = null;
@@ -214,7 +248,9 @@ internal sealed class LinuxClient(Target host, int port, string pin, X509Certifi
         Guid before;
         if (previous == null)
         {
-            before = (await Call(new("hello"), ct)).Boot;
+            var hello = await Call(new("hello"), ct);
+            before = hello.Boot;
+            if (NeedsAudit(hello)) (await CheckApt(AptAction.Check, ct)).RequireSafe();
             if (!pendingOnly && before.ToString("D") != pass.InstallBoot?.Time)
                 throw new InvalidOperationException("Linux boot ID changed after installation. Rescan.");
             record?.Invoke(new(before.ToString("D"), Guid.Empty));

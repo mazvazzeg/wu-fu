@@ -393,6 +393,62 @@ versions and final result. Resume checks the matching receipt. If the agent
 itself stopped mid-transaction, inspect the package logs and rescan before
 retrying. The agent never replays an interrupted installation on startup.
 
+### Check and repair dpkg and initrd
+
+On APT hosts, WU-FU runs a single versioned installation. APT progress uses
+descriptor 3 so package scripts retain stderr. WU-FU checks `dpkg --audit`,
+package states and initrd files during assessment, during scans, after
+installation and before scheduling a restart.
+Unfinished configuration, an unreadable audit, a broken `initrd.img` link
+or a missing or empty initrd for a packaged versioned kernel under `/boot`
+blocks even an always-restart job. The checks cover existing kernels too.
+They cannot certify that an image will boot. DNF uses its own output stream
+and package checks.
+
+The host tree shows **DPKG**, **INITRD** or **DPKG + INITRD** in red.
+Use **/ → Failed / unreachable** to find affected hosts and **F3** for package names and
+missing image paths. A scan still lists available updates. A warning keeps
+the scan from authorizing installation even when the update count is zero.
+**APT CHECK UNKNOWN** means the checks could not complete. On direct SSH
+hosts without elevation, WU-FU runs the read-only checks as the login user.
+Retry with elevation if access is insufficient. A busy agent can defer
+assessment until it is idle. Check the controller and per-host logs, or
+**F2 → View RDA log** on a paired machine. A clean rescan clears the flag.
+
+1. Upgrade a paired Linux RDA with **P** to 0.2.13 build 116 or later for
+   initrd repair. Direct SSH recovery requires root or elevation.
+2. With the queue idle, highlight an assessed APT host. Choose **F2 →
+   Check / repair dpkg or initrd**. This checks only the highlighted host, even
+   when other hosts are marked.
+3. If configuration is pending, **Y** runs `dpkg --force-confold --configure -a`
+   noninteractively for **all** pending packages, including dependencies and
+   packages outside the original selection. Scripts can restart services.
+   **Esc** cancels. WU-FU never requests a reboot as part of this action.
+4. With a clean dpkg audit, a separate **Y** confirmation offers to repair
+   missing or empty initrd images and broken links, then run `update-grub`.
+   This also works when no packages need configuration. **Esc** leaves
+   boot files alone. Check your backups and access to a recovery console first.
+5. WU-FU repeats the health checks and starts a fresh scan after the repair.
+   If the connection drops, check the host again before retrying.
+
+The repair targets Debian-style systems with initramfs-tools and GRUB.
+It checks for a separate `/boot` mount listed in `/etc/fstab` and uses
+`update-initramfs` only for installed kernels with a kernel file and modules.
+It leaves nonempty images alone. If a link is still broken after generation,
+WU-FU matches `/initrd.img` to `/vmlinuz` or `/boot/initrd.img` to
+`/boot/vmlinuz`. An unverified target requires manual inspection.
+
+If a repair stops before GRUB refresh succeeds, the directory
+`/boot/.wu-fu-grub-pending` keeps the **INITRD** warning and restart block
+active. Resolve the cause and repeat the same F2 action. It can retry GRUB
+alone. This action never installs a bootloader or schedules a restart.
+
+Recognized failures include the package or hook and its exit status when
+available. See the [host and agent logs](operations.md). The controller
+filters script output that may contain credentials.
+
+### Linux restarts
+
 The default restart policy requires a positive reboot signal. With the
 always-restart policy, a successful installation can reboot even when the
 signal is absent. **B** requests a pending restart only. The controller

@@ -63,6 +63,8 @@ internal static partial class Dashboard
         if (!row.Done && host.Health is { } health && row.State.StartsWith("AD DC "))
             return (health.Summary, health.Ready ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (!row.Done) return (JobProgress.Describe(row).Status, ConsoleColor.Yellow);
+        if (row.Result is PackageScan { Health: { Problem: not null } issue } linux)
+            return ($"{issue.Flag} | {linux.Offers.Length} pending | F3 details", ConsoleColor.Red);
         if (row.Check is { } check)
         {
             string label = row.ReadyFor switch

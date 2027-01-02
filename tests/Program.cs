@@ -15,6 +15,11 @@ if (args is ["--test-tree"] or ["--test-recovery"] or ["--test-concurrent"] or [
     return;
 }
 
+if (args is ["--test-repository-scripts"])
+{
+    await RepositoryScripts.Run(Check);
+    return;
+}
 if (args is ["--test-prompt"])
 {
     await VaultTest.Prompt();
